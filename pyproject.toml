@@ -22,6 +22,9 @@ dev = ["pytest>=8"]
 [project.gui-scripts]
 descargasri = "descargasri.__main__:main"
 
+[tool.setuptools.package-data]
+descargasri = ["ui/icono.png"]
+
 [tool.setuptools.packages.find]
 include = ["descargasri*"]
 

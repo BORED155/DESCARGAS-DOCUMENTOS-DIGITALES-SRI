@@ -13,12 +13,13 @@ from PySide6.QtWidgets import (QButtonGroup, QDialog, QFileDialog, QFrame, QHBox
 from ..navegador import navegadores_instalados, nombre_navegador
 
 ESTILO = """
-QLabel#titulo { font-size:18px; font-weight:bold; }
-QLabel#nota { color:#555; }
-QFrame#caja { background:#f4f7fb; border:1px solid #d5dde8; border-radius:6px; }
-QPushButton#siguiente { background:#2e7d32; color:white; font-weight:bold; padding:7px 18px; border-radius:4px; }
-QPushButton#siguiente:disabled { background:#a5c9a7; }
-QLabel#alerta { background:#fff3cd; color:#7a5200; border:1px solid #e0b84c; padding:8px; }
+QLabel#titulo { font-size:16pt; font-weight:600; color:#0f172a; }
+QLabel#nota { color:#64748b; }
+QFrame#caja { background:white; border:1px solid #e2e8f0; border-radius:12px; }
+QPushButton#siguiente { background:#16a34a; border:none; color:white; font-weight:600; padding:8px 20px; }
+QPushButton#siguiente:hover { background:#15803d; }
+QPushButton#siguiente:disabled { background:#bbf7d0; }
+QLabel#alerta { background:#fffbeb; color:#92400e; border:1px solid #fcd34d; border-radius:10px; padding:10px; }
 """
 
 

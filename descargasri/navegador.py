@@ -15,7 +15,6 @@ from __future__ import annotations
 import json
 import os
 import shutil
-import socket
 import subprocess
 import sys
 import threading
@@ -23,7 +22,7 @@ import time
 import urllib.request
 from pathlib import Path
 
-PUERTO_DEFECTO = 9223
+ARCHIVO_PUERTO = "DevToolsActivePort"  # lo escribe el navegador con --remote-debugging-port=0
 
 
 class NavegadorError(Exception):
@@ -94,18 +93,6 @@ def _json_http(url: str, timeout: float = 2.0, metodo: str = "GET"):
         return json.loads(r.read().decode("utf-8"))
 
 
-def _puerto_libre(p: int) -> bool:
-    """Nadie escucha en el puerto.
-
-    Se prueba conectándose (no con bind): tras cerrar el navegador quedan
-    conexiones en TIME_WAIT que hacen fallar un bind aunque el puerto esté libre."""
-    try:
-        with socket.create_connection(("127.0.0.1", p), timeout=0.5):
-            return False
-    except OSError:
-        return True
-
-
 def preparar_perfil(perfil: Path) -> None:
     """Desactiva el gestor de contraseñas del perfil de la app: la clave no se guarda en Brave."""
     pref = Path(perfil) / "Default" / "Preferences"
@@ -126,9 +113,9 @@ def preparar_perfil(perfil: Path) -> None:
 class Navegador:
     """Conexión DevTools a una pestaña del navegador de la app."""
 
-    def __init__(self, perfil: Path, puerto: int = PUERTO_DEFECTO):
+    def __init__(self, perfil: Path):
         self.perfil = Path(perfil)
-        self.puerto = int(os.environ.get("DESCARGASRI_PUERTO", puerto))  # para pruebas
+        self.puerto = 0  # lo elige el navegador; se lee de su perfil
         self.proceso: subprocess.Popen | None = None
         self._ws = None
         self._id_pestana: str | None = None
@@ -139,27 +126,25 @@ class Navegador:
     # --- arranque --------------------------------------------------------
 
     def disponible(self) -> bool:
-        try:
-            _json_http(f"http://127.0.0.1:{self.puerto}/json/version", 1.0)
-            return True
-        except Exception:
-            return False
+        """Responde el navegador de ESTE perfil (no otro programa que use el puerto).
 
-    def es_oculto(self) -> bool:
-        """El navegador abierto corre sin ventana (modo headless)."""
+        El navegador anota en su perfil el puerto y un identificador propio; el
+        identificador debe coincidir, porque el archivo queda tras un cierre brusco."""
         try:
-            v = _json_http(f"http://127.0.0.1:{self.puerto}/json/version", 1.0)
-            return "headless" in (v.get("Browser", "") + v.get("User-Agent", "")).lower()
+            puerto, ruta = (self.perfil / ARCHIVO_PUERTO).read_text(encoding="utf-8").split()[:2]
+            v = _json_http(f"http://127.0.0.1:{int(puerto)}/json/version", 1.0)
         except Exception:
             return False
+        if not str(v.get("webSocketDebuggerUrl", "")).endswith(ruta):
+            return False
+        self.puerto = int(puerto)
+        return True
 
     def abrir(self, url: str, ejecutable: str | None = None) -> str:
         """Abre el navegador (o reutiliza el ya abierto) y devuelve su nombre.
 
         Siempre con ventana: el SRI deja colgadas las conexiones de un navegador
         sin ventana (headless), así que ese modo no se usa."""
-        if self.disponible() and self.es_oculto():
-            self.cerrar_navegador()  # quedó de una versión anterior: no sirve
         if self.disponible():
             self._asegurar_pestana(url)
             return "navegador ya abierto"
@@ -167,15 +152,10 @@ class Navegador:
         if not exe:
             raise NavegadorError("No encontré Brave, Google Chrome ni Microsoft Edge instalados. "
                                  "Instala Brave (brave.com) o Google Chrome y vuelve a intentar.")
-        if not _puerto_libre(self.puerto):
-            # lo usa otro programa: buscar otro puerto libre cercano
-            libre = next((p for p in range(self.puerto + 1, self.puerto + 40) if _puerto_libre(p)), None)
-            if libre is None:
-                raise NavegadorError(f"Los puertos {self.puerto}–{self.puerto + 39} están ocupados por otros programas.")
-            self.puerto = libre
         self.perfil.mkdir(parents=True, exist_ok=True)
         preparar_perfil(self.perfil)
-        args = [exe, f"--remote-debugging-port={self.puerto}", "--remote-debugging-address=127.0.0.1",
+        (self.perfil / ARCHIVO_PUERTO).unlink(missing_ok=True)  # de un cierre anterior
+        args = [exe, "--remote-debugging-port=0", "--remote-debugging-address=127.0.0.1",
                 f"--user-data-dir={self.perfil}", "--no-first-run", "--no-default-browser-check",
                 # que la página siga trabajando aunque la ventana esté minimizada
                 "--disable-background-timer-throttling", "--disable-renderer-backgrounding",
@@ -192,7 +172,8 @@ class Navegador:
             if self.disponible():
                 return nombre_navegador(exe)
             time.sleep(0.25)
-        raise NavegadorError("El navegador no abrió su puerto de control.")
+        raise NavegadorError("El navegador no abrió su puerto de control. Si quedó abierta una ventana "
+                             "del navegador de la app, ciérrala y vuelve a intentar.")
 
     def _pestanas(self) -> list[dict]:
         return [p for p in _json_http(f"http://127.0.0.1:{self.puerto}/json") if p.get("type") == "page"]
@@ -314,10 +295,7 @@ class Navegador:
         try:
             p = self._asegurar_pestana()
             w = self._llamar_navegador("Browser.getWindowForTarget", {"targetId": p["id"]})["windowId"]
-            if estado == "normal":
-                self._llamar_navegador("Browser.setWindowBounds", {"windowId": w, "bounds": {"windowState": "normal"}})
-            else:
-                self._llamar_navegador("Browser.setWindowBounds", {"windowId": w, "bounds": {"windowState": estado}})
+            self._llamar_navegador("Browser.setWindowBounds", {"windowId": w, "bounds": {"windowState": estado}})
         except Exception:
             pass
 
@@ -327,12 +305,6 @@ class Navegador:
     def mostrar(self) -> None:
         self._ventana("normal")
         self.traer_al_frente()
-
-    def url(self) -> str:
-        try:
-            return self._asegurar_pestana().get("url", "")
-        except Exception:
-            return ""
 
     def borrar_cookies(self) -> None:
         self._llamar("Network.clearBrowserCookies", {})
@@ -366,10 +338,8 @@ class Navegador:
         self._id_pestana = None
 
     def reabrir_visible(self, url: str) -> bool:
-        """Si está oculto, lo cierra y lo abre con ventana. True si hubo que reabrirlo."""
-        if self.disponible() and not self.es_oculto():
+        """Si el navegador se cerró, lo abre de nuevo. True si hubo que reabrirlo."""
+        if self.disponible():
             return False
-        self.cerrar_navegador()
-        time.sleep(1.0)  # que el perfil quede libre
         self.abrir(url)
         return True

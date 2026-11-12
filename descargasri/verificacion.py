@@ -58,7 +58,7 @@ def revisar_registro(base_empresa: Path, r: Registro) -> str | None:
                 return f"{ruta.name} está dañado (no se puede leer el XML)"
             if info.estado and info.estado.upper() != "AUTORIZADO":
                 return f"{ruta.name} tiene estado {info.estado}"
-            claves = {c for c in (info.clave, ) if c}
+            claves = {c for c in (info.clave, info.clave_acceso) if c}
             if claves and r.clave not in claves:
                 return f"{ruta.name} contiene otra clave de acceso"
         elif ruta.suffix.lower() == ".pdf":

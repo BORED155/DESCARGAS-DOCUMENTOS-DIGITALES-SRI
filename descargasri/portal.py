@@ -1,9 +1,9 @@
 """Conocimiento del portal SRI en línea (páginas JSF/PrimeFaces).
 
 Todo lo que se ejecuta dentro de la página está aquí, como JavaScript.
-La app nunca escribe la clave del usuario ni toca el captcha: solo llena
-filtros, pulsa «Consultar» (el reCAPTCHA invisible lo ejecuta la propia
-página) y pide los archivos dentro de la sesión que el usuario abrió.
+La app escribe la clave del usuario solo en el ingreso del SRI y no toca el
+captcha: llena filtros, pulsa «Consultar» (el reCAPTCHA invisible lo ejecuta
+la propia página) y pide los archivos dentro de la sesión abierta.
 """
 
 from __future__ import annotations
@@ -11,7 +11,7 @@ from __future__ import annotations
 import json
 
 INICIO = "https://srienlinea.sri.gob.ec/sri-en-linea/inicio/NAT"
-DOMINIO = "srienlinea.sri.gob.ec"
+DOMINIO = "sri.gob.ec"
 URL_RECIBIDOS = "https://srienlinea.sri.gob.ec/tuportal-internet/accederAplicacion.jspa?redireccion=57&idGrupo=55"
 URL_CONSULTAS = "https://srienlinea.sri.gob.ec/tuportal-internet/accederAplicacion.jspa?redireccion=60&idGrupo=58"
 URL_ANULACION = "https://srienlinea.sri.gob.ec/tuportal-internet/accederAplicacion.jspa?redireccion=61&idGrupo=58"
@@ -165,7 +165,9 @@ def js_async(cuerpo: str, ident: str) -> str:
 
 def js_resultado(ident: str) -> str:
     i = json.dumps(ident)
-    return LIB + f"\nJSON.stringify(window.__dds.R[{i}] || null)"
+    # Se borra al leerlo: si no, cada archivo en base64 ocupa memoria hasta recargar la página.
+    return LIB + (f"\n(function(){{ const R = window.__dds.R, v = R[{i}]; if (v) delete R[{i}];"
+                  " return JSON.stringify(v || null); })()")
 
 
 # --- Acciones concretas -------------------------------------------------
@@ -177,6 +179,8 @@ def en_login() -> str:
 def ingresar(usuario: str, ci_adicional: str, clave: str) -> str:
     """Llena el formulario de ingreso del SRI y pulsa «Ingresar» (la página arma el resto)."""
     return js(f"""
+      const h = location.hostname;
+      if (h !== '{DOMINIO}' && !h.endsWith('.{DOMINIO}')) return {{ok: false, e: 'La página abierta no es del SRI; no se escribe la clave'}};
       const f = document.getElementById('kc-form-login');
       if (!f) return {{ok: false, e: 'No estoy en la página de ingreso del SRI'}};
       const poner = (id, v) => {{
@@ -208,8 +212,8 @@ def empresa() -> str:
     return js("return {url: location.href, emp: D.empresa(), login: /login|auth|openid/i.test(location.href)};")
 
 
-def consultar_recibidos(anio: int, mes: int, tipo: str) -> str:
-    return js(f"""
+def _filtros_recibidos(anio: int, mes: int, tipo: str) -> str:
+    return f"""
       const g = D.g;
       if (!g('btnBuscar')) return {{ok: false, e: 'No estoy en la página de comprobantes recibidos'}};
       const anios = [...g('ano').options].map(o => o.value);
@@ -217,9 +221,16 @@ def consultar_recibidos(anio: int, mes: int, tipo: str) -> str:
       D.marcar();
       D.elegir(g('ano'), '{anio}'); D.elegir(g('mes'), '{mes}'); D.elegir(g('dia'), '0');
       if (!D.elegir(g('cmbTipoComprobante'), '{tipo}')) return {{ok: false, e: 'Tipo {tipo} no disponible'}};
-      g('btnBuscar').click();
-      return {{ok: true}};
-    """)
+    """
+
+
+def consultar_recibidos(anio: int, mes: int, tipo: str) -> str:
+    return js(_filtros_recibidos(anio, mes, tipo) + "g('btnBuscar').click(); return {ok: true};")
+
+
+def poner_filtros_recibidos(anio: int, mes: int, tipo: str) -> str:
+    """Deja los filtros listos para que el usuario pulse «Consultar»."""
+    return js(_filtros_recibidos(anio, mes, tipo) + "return {ok: true, filtros: true};")
 
 
 def consultar_emitidos(fecha_ddmmaaaa: str, tipo: str) -> str:

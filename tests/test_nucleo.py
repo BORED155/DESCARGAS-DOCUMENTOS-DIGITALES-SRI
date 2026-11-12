@@ -87,8 +87,68 @@ def test_registro_fusiona_y_marca_anulados(tmp_path: Path):
     ruta = almacen.escribir_indice(otra, 2026, 3)
     from openpyxl import load_workbook
     wb = load_workbook(ruta)
-    assert wb.sheetnames == ["Resumen", "Recibidos", "Emitidos", "Anulados", "Comprobación", "Diferencias"]
-    assert wb["Recibidos"]["M2"].value == "Sí"
+    assert wb.sheetnames == ["Resumen", "Recibidos", "Emitidos", "Retenciones ventas", "Retenciones compras",
+                             "Anulados", "Comprobación", "Diferencias"]
+    ws = wb["Recibidos"]
+    assert ws.cell(2, ws.max_column).value == "Sí"
+
+
+def _xml_aut(cuerpo: str) -> bytes:
+    return f"<autorizacion><estado>AUTORIZADO</estado><comprobante><![CDATA[{cuerpo}]]></comprobante></autorizacion>".encode()
+
+
+def test_indice_desglosa_tarifas_y_retenciones(tmp_path: Path):
+    imp = "<totalImpuesto><codigo>2</codigo><codigoPorcentaje>{}</codigoPorcentaje><baseImponible>{}</baseImponible><valor>{}</valor></totalImpuesto>"
+    fac = ("<factura><infoTributaria><estab>001</estab><ptoEmi>001</ptoEmi><secuencial>000000010</secuencial></infoTributaria>"
+           "<infoFactura><fechaEmision>02/03/2026</fechaEmision><totalSinImpuestos>300</totalSinImpuestos>"
+           "<totalConImpuestos>" + imp.format(4, 100, 15) + imp.format(8, 50, 4) + imp.format(5, 20, 1)
+           + imp.format(0, 130, 0) + "</totalConImpuestos><importeTotal>320</importeTotal></infoFactura></factura>")
+    nc = ("<notaCredito><infoNotaCredito><fechaEmision>05/03/2026</fechaEmision><codDocModificado>01</codDocModificado>"
+          "<numDocModificado>001-001-000000010</numDocModificado><fechaEmisionDocSustento>02/03/2026</fechaEmisionDocSustento>"
+          "<totalSinImpuestos>10</totalSinImpuestos><valorModificacion>11.5</valorModificacion>"
+          "<totalConImpuestos>" + imp.format(4, 10, 1.5) + "</totalConImpuestos><motivo>Devolución</motivo></infoNotaCredito></notaCredito>")
+    ret_v2 = ("<comprobanteRetencion version=\"2.0.0\"><infoCompRetencion><fechaEmision>06/03/2026</fechaEmision>"
+              "<periodoFiscal>03/2026</periodoFiscal></infoCompRetencion><docsSustento><docSustento>"
+              "<codDocSustento>01</codDocSustento><numDocSustento>001001000000010</numDocSustento>"
+              "<fechaEmisionDocSustento>02/03/2026</fechaEmisionDocSustento><totalSinImpuestos>300</totalSinImpuestos>"
+              "<importeTotal>320</importeTotal><impuestosDocSustento><impuestoDocSustento><codImpuestoDocSustento>2"
+              "</codImpuestoDocSustento><valorImpuesto>20</valorImpuesto></impuestoDocSustento></impuestosDocSustento>"
+              "<retenciones><retencion><codigo>1</codigo><codigoRetencion>312</codigoRetencion><baseImponible>300</baseImponible>"
+              "<porcentajeRetener>1.75</porcentajeRetener><valorRetenido>5.25</valorRetenido></retencion>"
+              "<retencion><codigo>2</codigo><codigoRetencion>1</codigoRetencion><baseImponible>20</baseImponible>"
+              "<porcentajeRetener>30</porcentajeRetener><valorRetenido>6</valorRetenido></retencion></retenciones>"
+              "</docSustento></docsSustento></comprobanteRetencion>")
+    ret_v1 = ("<comprobanteRetencion><infoCompRetencion><fechaEmision>07/03/2026</fechaEmision></infoCompRetencion>"
+              "<impuestos><impuesto><codigo>1</codigo><codigoRetencion>303</codigoRetencion><baseImponible>100</baseImponible>"
+              "<porcentajeRetener>10</porcentajeRetener><valorRetenido>10</valorRetenido><codDocSustento>01</codDocSustento>"
+              "<numDocSustento>002001000000099</numDocSustento><fechaEmisionDocSustento>01/03/2026</fechaEmisionDocSustento>"
+              "</impuesto></impuestos></comprobanteRetencion>")
+    reg = almacen.RegistroMes(tmp_path / "2026-03")
+    for i, (sec, tipo, xml) in enumerate((("emitidos", "Factura", fac), ("emitidos", "Nota de crédito", nc),
+                                          ("recibidos", "Comprobante de retención", ret_v2),
+                                          ("emitidos", "Comprobante de retención", ret_v1))):
+        (tmp_path / f"{i}.xml").write_bytes(_xml_aut(xml))
+        reg.poner(almacen.Registro(clave=f"c{i}", seccion=sec, tipo=tipo, serie=f"s{i}", archivos=[f"{i}.xml"]))
+    from openpyxl import load_workbook
+    wb = load_workbook(almacen.escribir_indice(reg, 2026, 3))
+
+    def filas(nombre):
+        ws = wb[nombre]
+        cab = [c.value for c in ws[1]]
+        return [dict(zip(cab, (c.value for c in fila))) for fila in ws.iter_rows(min_row=2)]
+
+    em = {f["Tipo"]: f for f in filas("Emitidos")}
+    f = em["Factura"]
+    assert (f["Subtotal 15%"], f["Subtotal 8%"], f["Subtotal 5%"], f["Subtotal 0%"]) == (100, 50, 20, 130)
+    assert (f["IVA 15%"], f["IVA 8%"], f["IVA 5%"], f["IVA total"]) == (15, 4, 1, 20)
+    assert em["Nota de crédito"]["Doc. afectado"] == "001-001-000000010"
+    assert em["Comprobante de retención"]["Ret. renta"] == 10
+    (v,) = filas("Retenciones ventas")
+    assert v["Doc. afectado"] == "001-001-000000010" and v["Subtotal doc."] == 300 and v["IVA doc."] == 20
+    assert (v["Base renta"], v["% renta"], v["Valor ret. renta"]) == (300, "1.75%", 5.25)
+    assert (v["Base IVA"], v["% IVA"], v["Valor ret. IVA"], v["Total retenido"]) == (20, "30%", 6, 11.25)
+    (c,) = filas("Retenciones compras")
+    assert c["Doc. afectado"] == "002-001-000000099" and c["Valor ret. renta"] == 10 and c["Valor ret. IVA"] is None
 
 
 def test_nombre_seguro():
@@ -124,6 +184,8 @@ class PortalFalso:
             self.rechazado = self.rechazos > 0
             if self.rechazado:
                 self.rechazos -= 1
+            return {"ok": True}
+        if "filtros: true" in t:
             return {"ok": True}
         if t.strip().startswith("const D = window.__dds; D.marcar(); return true;") or "D.marcar(); return true;" in t:
             self.marcado_manual = getattr(self, "marcado_manual", 0) + 1
@@ -364,7 +426,7 @@ def test_captcha_rechazado_reintenta_y_pide_al_usuario(escenario):
     assert res.xml_portal == 53
     assert capt == [True, False]
     assert sum("reintento" in a for a in avisos) == 2
-    assert any("pulsa «Consultar»" in a for a in avisos)
+    assert any("botón azul «Consultar»" in a for a in avisos)
 
 
 # --- ingreso al SRI -------------------------------------------------------------
@@ -520,13 +582,13 @@ def test_total_inconsistente_queda_incompleto(escenario):
 
 
 def _correr(gen, falso, avisos):
-    valor = None
+    valor, error = None, None
     while True:
         try:
-            orden = gen.send(valor)
+            orden = gen.throw(error) if error is not None else gen.send(valor)
         except StopIteration as fin:
             return fin.value
-        valor = None
+        valor, error = None, None
         if isinstance(orden, tareas.Js):
             valor = json.loads(json.dumps(falso.js(orden.codigo)))
         elif isinstance(orden, tareas.JsAsync):
@@ -534,7 +596,10 @@ def _correr(gen, falso, avisos):
         elif isinstance(orden, tareas.Navegar):
             falso.navegar(orden.url)
         elif isinstance(orden, tareas.Python):
-            valor = orden.funcion(*orden.args)
+            try:  # como el motor: el error de la función se lanza dentro de la tarea
+                valor = orden.funcion(*orden.args)
+            except Exception as e:
+                error = e
         elif isinstance(orden, tareas.Aviso):
             avisos.append(orden.texto)
 
@@ -664,7 +729,38 @@ def test_recordatorio_de_repaso(escenario):
     assert not any(a.startswith("Recordatorio") for a in avisos2)
 
 
-def test_modo_oculto_rechazado_reabre_visible_y_sigue(escenario):
+def test_rechazo_manual_avisa_y_recarga_la_pagina(escenario):
+    falso, op, *_ = escenario
+    op.emitidos = op.anulados = False
+    pulsadas = {"n": 0}
+
+    class Rechaza(PortalFalso):
+        navegaciones = 0
+
+        def navegar(self, url):
+            Rechaza.navegaciones += 1
+            super().navegar(url)
+
+        def js(self, codigo):
+            if "D.marcar(); return true;" in codigo and "filtros: true" not in codigo:
+                pulsadas["n"] += 1
+                self.pulsada = pulsadas["n"]
+                # 1.ª pulsación: el SRI vuelve a rechazar; 2.ª: acepta
+                self.rechazado = pulsadas["n"] == 1
+                return True
+            return super().js(codigo)
+
+    p = Rechaza(falso.recibidos, {}, [])
+    p.rechazos = 3
+    avisos: list = []
+    res = _correr(tareas.descargar(op), p, avisos)
+    assert res.completo and pulsadas["n"] == 2
+    assert any("volvió a responder" in a for a in avisos)
+    assert any("botón azul" in a for a in avisos)
+    assert Rechaza.navegaciones >= 5  # inicio + 2 reintentos + 2 páginas para el usuario
+
+
+def test_navegador_cerrado_se_reabre_y_sigue(escenario):
     falso, op, rec, *_ = escenario
     op.emitidos = op.anulados = False
     p = PortalQueFalla(falso.recibidos, {}, [])
@@ -738,17 +834,156 @@ def test_solo_pdf_despues_de_xml_copia_y_baja_los_pdf(escenario):
     assert len(list((op.carpeta / "2026-03" / "recibidos" / "facturas").glob("*.xml"))) == 53
 
 
-def test_puerto_ocupado_y_libre():
-    import socket
-    from descargasri.navegador import _puerto_libre
-    s = socket.socket()
-    s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    s.bind(("127.0.0.1", 0))
-    s.listen()
-    p = s.getsockname()[1]
-    assert not _puerto_libre(p)
-    s.close()
-    assert _puerto_libre(p)
+def test_solo_se_reconoce_el_navegador_del_perfil(tmp_path):
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    from descargasri.navegador import ARCHIVO_PUERTO, Navegador
+
+    class Otro(BaseHTTPRequestHandler):
+        def do_GET(self):
+            cuerpo = json.dumps({"webSocketDebuggerUrl": "ws://127.0.0.1/devtools/browser/propio"}).encode()
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(cuerpo)
+
+        def log_message(self, *a):
+            pass
+
+    srv = HTTPServer(("127.0.0.1", 0), Otro)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    p = srv.server_address[1]
+    nav = Navegador(tmp_path)
+    try:
+        assert not nav.disponible()  # sin archivo en el perfil, nada es nuestro
+        (tmp_path / ARCHIVO_PUERTO).write_text(f"{p}\n/devtools/browser/otro\n")
+        assert not nav.disponible()  # responde otro programa
+        (tmp_path / ARCHIVO_PUERTO).write_text(f"{p}\n/devtools/browser/propio\n")
+        assert nav.disponible() and nav.puerto == p
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def _soap_todo_autorizado(cl, timeout=30.0):
+    comp = factura_xml(cl, RUC_EMPRESA, "EMPRESA FICTICIA S.A.", RUC_CLIENTE, "CLIENTE FICTICIO", date(2026, 3, 2))
+    return soap.interpretar(respuesta_soap(cl, comp))
+
+
+def _solo_emitidos(op, hoy=date(2026, 4, 30)):
+    op.recibidos = op.anulados = False
+    op.hoy = hoy
+    return op
+
+
+def _nuevo(falso):
+    return PortalFalso(falso.recibidos, falso.emitidos, falso.anulados)
+
+
+def test_cambiar_de_solo_pdf_a_xml_baja_los_xml(escenario, monkeypatch):
+    falso, op, *_ = escenario
+    monkeypatch.setattr(soap, "consultar", _soap_todo_autorizado)
+    _solo_emitidos(op).solo_pdf = True
+    _correr(tareas.descargar(op), falso, [])
+    op.solo_pdf = False
+    p = _nuevo(falso)
+    res = _correr(tareas.descargar(op), p, [])
+    assert p.consultas > 0 and res.xml_servicio == 3
+    assert len(list((op.carpeta / "2026-03" / "emitidos").rglob("*.xml"))) == 3
+
+
+def test_cambiar_de_xml_y_pdf_a_solo_pdf_llena_la_carpeta_pdf(escenario):
+    falso, op, *_ = escenario
+    _solo_emitidos(op).con_pdf = True
+    _correr(tareas.descargar(op), falso, [])
+    op.con_pdf, op.solo_pdf = False, True
+    res = _correr(tareas.descargar(op), _nuevo(falso), [])
+    pdf = op.carpeta / "2026-03" / "PDF"
+    assert res.completo and len(list((pdf / "Ventas").glob("*.pdf"))) == 2
+    assert (pdf / "Consolidado 2026-03.pdf").is_file()
+
+
+def test_repaso_encuentra_emitidos_autorizados_con_atraso(escenario):
+    falso, op, *_ = escenario
+    _solo_emitidos(op, date(2026, 4, 5))
+    _correr(tareas.descargar(op), falso, [])
+    tardio = clave(date(2026, 3, 15), "01", RUC_EMPRESA, "001", "002", 999)
+    falso.emitidos[("15/03/2026", "1")] = [tardio]
+    op.hoy = date(2026, 4, 20)  # pasado el repaso, como pide el recordatorio
+    res = _correr(tareas.descargar(op), _nuevo(falso), [])
+    assert res.nuevos == 1
+    # y ya pasado el repaso, esos días sí quedan guardados como revisados
+    p = _nuevo(falso)
+    _correr(tareas.descargar(op), p, [])
+    assert p.consultas == 0
+
+
+def test_caida_del_servicio_no_marca_los_dias_y_luego_baja_el_xml(escenario, monkeypatch):
+    from urllib.error import URLError
+    falso, op, *_ = escenario
+    def caido(cl, timeout=30.0):
+        raise URLError("caído")
+    monkeypatch.setattr(soap, "consultar", caido)
+    r1 = _correr(tareas.descargar(_solo_emitidos(op)), falso, [])
+    assert r1.pdf == 3 and r1.xml_servicio == 0
+    monkeypatch.setattr(soap, "consultar", _soap_todo_autorizado)
+    r2 = _correr(tareas.descargar(op), _nuevo(falso), [])
+    assert r2.xml_servicio == 3
+
+
+def test_indice_bloqueado_no_detiene_la_descarga(escenario, monkeypatch):
+    falso, op, *_ = escenario
+    def bloqueado(reg, a, m):
+        raise PermissionError(13, "Permission denied")
+    monkeypatch.setattr(almacen, "escribir_indice", bloqueado)
+    avisos: list = []
+    res = _correr(tareas.descargar(op), falso, avisos)
+    assert res.completo and (op.carpeta / "2026-03" / "registro.json").is_file()
+    assert any("No se pudo actualizar el Excel índice de 03/2026" in a for a in avisos)
+
+
+def test_una_sola_copia_de_la_app(tmp_path):
+    from descargasri.__main__ import candado_unico
+    primero = candado_unico(tmp_path / "x" / "app.lock")
+    assert primero is not None and candado_unico(tmp_path / "x" / "app.lock") is None
+    primero.unlock()
+    assert candado_unico(tmp_path / "x" / "app.lock") is not None
+
+
+def test_falla_al_reingresar_cuenta_como_intento(escenario, monkeypatch):
+    falso, op, *_ = escenario
+    def falla_sesion(o):
+        raise tareas.Falla("El portal no respondió a tiempo.")
+        yield
+    monkeypatch.setattr(tareas, "asegurar_sesion", falla_sesion)
+    def paso():
+        raise tareas.Falla("sin respuesta")
+        yield
+    avisos: list = []
+    assert _correr(tareas.unidad(op, "Paso", paso), falso, avisos) is None
+    assert any("no se pudo completar" in a for a in avisos)
+
+
+def test_xml_antiguo_con_autorizacion_de_37_digitos_es_valido(tmp_path):
+    from descargasri import verificacion
+    cl = clave(date(2016, 3, 2), "01", RUC_EMPRESA)
+    xml = autorizacion(cl, factura_xml(cl, RUC_EMPRESA, "E", RUC_CLIENTE, "C", date(2016, 3, 2)))
+    r = tmp_path / "a.xml"
+    r.write_bytes(xml.replace(f"<numeroAutorizacion>{cl}".encode(), b"<numeroAutorizacion>" + b"1" * 37))
+    assert verificacion.archivo_valido(r, cl)
+    otra = clave(date(2016, 3, 2), "01", RUC_EMPRESA, sec=2)
+    assert not verificacion.archivo_valido(r, otra)
+
+
+def test_consolidado_informa_los_pdf_ilegibles(tmp_path):
+    reg = almacen.RegistroMes(tmp_path / "2026-03")
+    for i in range(3):
+        cl = clave(date(2026, 3, 2), "01", RUC_EMPRESA, sec=i + 1)
+        rel = f"2026-03/PDF/Ventas/{i}.pdf"
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_bytes(ride_pdf(cl, "C") if i else b"%PDF-1.4 roto")
+        reg.poner(almacen.Registro(clave=cl, seccion="emitidos", archivos=[rel]))
+    ruta, docs, pags, excl, omitidos = almacen.consolidar_pdf(tmp_path, reg, 2026, 3)
+    assert ruta is not None and (docs, pags, excl) == (2, 2, 0) and omitidos == ["0.pdf"]
 
 
 def test_aviso_mes_en_curso(escenario):

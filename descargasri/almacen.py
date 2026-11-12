@@ -1,8 +1,8 @@
 """Dónde y cómo se guardan los comprobantes descargados.
 
     <base>/<RUC> - <RAZÓN SOCIAL>/<AAAA-MM>/
-        recibidos/<tipo>/<clave>.xml   (y .pdf si se pidió el RIDE)
-        emitidos/<tipo>/<clave>.xml    (o .pdf cuando el SRI ya no da el XML)
+        recibidos/<tipo>/AAAA-MM-DD PROVEEDOR Tipo serie.xml   (y .pdf si se pidió el RIDE)
+        emitidos/<tipo>/AAAA-MM-DD CLIENTE Tipo serie.xml      (o .pdf cuando el SRI ya no da el XML)
         registro.json                  (lo descargado en ese mes)
         indice AAAA-MM.xlsx            (resumen para revisar)
 """
@@ -94,11 +94,12 @@ def ruta_pdf_agrupada(base_empresa: Path, seccion: str, clave: Clave, contrapart
     return carpeta_pdf(base_empresa, clave) / grupo_pdf(seccion, clave) / nombre_archivo(clave, contraparte, ".pdf")
 
 
-def consolidar_pdf(base_empresa: Path, reg: "RegistroMes", anio: int, mes: int) -> tuple[Path | None, int, int, int]:
+def consolidar_pdf(base_empresa: Path, reg: "RegistroMes", anio: int, mes: int
+                  ) -> tuple[Path | None, int, int, int, list[str]]:
     """Une los PDF de la carpeta «PDF» del mes en un solo archivo con marcadores.
 
     Orden: grupo contable, fecha, serie. Los anulados no entran.
-    Devuelve (ruta, documentos, páginas, anulados excluidos)."""
+    Devuelve (ruta, documentos unidos, páginas, anulados excluidos, PDF ilegibles omitidos)."""
     from pypdf import PdfReader, PdfWriter
 
     from .clave import leer_clave
@@ -122,27 +123,33 @@ def consolidar_pdf(base_empresa: Path, reg: "RegistroMes", anio: int, mes: int) 
         orden = ORDEN_GRUPOS.index(g) if g in ORDEN_GRUPOS else len(ORDEN_GRUPOS)
         filas.append((orden, g, c.fecha, c.serie, r, pdfs[0]))
     if not filas:
-        return None, 0, 0, excluidos
+        return None, 0, 0, excluidos, []
     filas.sort(key=lambda x: (x[0], x[2], x[3]))
     w = PdfWriter()
     padres: dict[str, object] = {}
+    unidos = 0
+    omitidos: list[str] = []
     for _o, g, fecha, serie, r, ruta in filas:
         pagina = len(w.pages)
         try:
             w.append(PdfReader(str(ruta)))
         except Exception:
+            omitidos.append(ruta.name)
             continue
+        unidos += 1
         if g not in padres:
             padres[g] = w.add_outline_item(g, pagina)
         quien = r.razon_contraparte or ""
         w.add_outline_item(f"{fecha:%d/%m/%Y} {quien} {serie}".strip(), pagina, parent=padres[g])
+    if not unidos:
+        return None, 0, 0, excluidos, omitidos
     carpeta.mkdir(parents=True, exist_ok=True)
     destino = carpeta / f"Consolidado {anio:04d}-{mes:02d}.pdf"
     tmp = destino.with_name(destino.name + ".parcial")
     with open(tmp, "wb") as f:
         w.write(f)
     tmp.replace(destino)
-    return destino, len(filas), len(w.pages), excluidos
+    return destino, unidos, len(w.pages), excluidos, omitidos
 
 
 def ruta_legible(base_empresa: Path, seccion: str, clave: Clave, contraparte: str, extension: str) -> Path:
@@ -255,6 +262,26 @@ def _numero(texto: str):
         return texto
 
 
+def _cero_vacio(n):
+    """0 o ausente → celda vacía, para que el Excel se lea fácil."""
+    return round(n, 2) if n else None
+
+
+def _desglose_de(reg: "RegistroMes", r: Registro) -> dict | None:
+    """Desglose leído del XML ya guardado (None si solo hay PDF o el XML no se lee)."""
+    from . import xmlinfo
+
+    base = reg.carpeta.parent
+    for a in r.archivos:
+        ruta = base / a
+        if ruta.suffix.lower() == ".xml" and ruta.is_file():
+            try:
+                return xmlinfo.desglose(ruta.read_bytes())
+            except Exception:
+                return None
+    return None
+
+
 def escribir_indice(reg: RegistroMes, anio: int, mes: int) -> Path:
     from openpyxl import Workbook
     from openpyxl.styles import Font, PatternFill
@@ -274,6 +301,9 @@ def escribir_indice(reg: RegistroMes, anio: int, mes: int) -> Path:
             c.fill = fondo
         for f in filas:
             ws.append(f)
+            for c in ws[ws.max_row]:
+                if isinstance(c.value, float):
+                    c.number_format = "#,##0.00"
             if anulado_col is not None and f[anulado_col] == "Sí":
                 for c in ws[ws.max_row]:
                     c.fill = rojo
@@ -283,19 +313,77 @@ def escribir_indice(reg: RegistroMes, anio: int, mes: int) -> Path:
         ws.freeze_panes = "A2"
         ws.auto_filter.ref = ws.dimensions
 
-    cab = ["Tipo", "Serie", "Fecha emisión", "RUC", "Razón social", "Sin impuestos", "IVA", "Total",
-           "Clave de acceso", "Origen", "Archivo", "Estado", "Anulado"]
+    desg = {k: _desglose_de(reg, r) for k, r in reg.datos.items()}
+    fijas = ("15%", "8%", "5%", "0%")  # siempre visibles; otras tarifas solo si aparecen
+    orden = ("15%", "14%", "13%", "12%", "8%", "5%", "0%", "No objeto", "Exento")
+
+    def tarifas(clave_dict: str, regs: list) -> list[str]:
+        vistas = {t for r in regs if desg[r.clave] for t in desg[r.clave][clave_dict]}
+        return [t for t in orden if t in fijas or t in vistas] + sorted(vistas - set(orden))
+
     for seccion, titulo, quien in (("recibidos", "Recibidos", "emisor"), ("emitidos", "Emitidos", "receptor")):
+        regs = sorted((x for x in reg.datos.values() if x.seccion == seccion),
+                      key=lambda x: (x.tipo, x.fecha_emision[6:10] + x.fecha_emision[3:5] + x.fecha_emision[:2], x.serie))
+        t_base = tarifas("bases", regs)
+        t_iva = [t for t in tarifas("iva", regs) if t not in ("0%", "No objeto", "Exento")]
+        extras = [(k, n) for k, n in (("ice", "ICE"), ("irbpnr", "IRBPNR"), ("propina", "Propina"))
+                  if any(desg[r.clave] and desg[r.clave][k] for r in regs)]
+        hay_ret = any(desg[r.clave] and desg[r.clave]["retenciones"] for r in regs)
+        cab = (["Tipo", "Serie", "Fecha emisión", f"RUC {quien}" if seccion == "recibidos" else "Identificación receptor",
+                f"Razón social {quien}", "Doc. afectado", "Fecha doc. afectado"]
+               + [f"Subtotal {t}" for t in t_base] + ["Subtotal sin impuestos", "Descuento"]
+               + [f"IVA {t}" for t in t_iva] + ["IVA total"] + [n for _, n in extras] + ["Total"]
+               + (["Ret. renta", "Ret. IVA"] if hay_ret else [])
+               + ["Clave de acceso", "Origen", "Archivo", "Estado", "Anulado"])
         filas = []
-        for r in sorted((x for x in reg.datos.values() if x.seccion == seccion),
-                        key=lambda x: (x.tipo, x.fecha_emision[6:10] + x.fecha_emision[3:5] + x.fecha_emision[:2], x.serie)):
-            filas.append([r.tipo, r.serie, r.fecha_emision, r.ruc_contraparte, r.razon_contraparte,
-                          _numero(r.sin_impuestos), _numero(r.iva), _numero(r.total), r.clave, r.origen,
-                          ", ".join(r.archivos), r.estado, "Sí" if r.anulado else ""])
-        c = list(cab)
-        c[3] = f"RUC {quien}" if seccion == "recibidos" else "Identificación receptor"
-        c[4] = f"Razón social {quien}"
-        hoja(titulo, c, filas, anulado_col=12)
+        for r in regs:
+            d = desg[r.clave]
+            iva = sum(d["iva"].values()) if d and d["iva"] else _numero(r.iva)
+            ret = d["retenciones"] if d else []
+            filas.append(
+                [r.tipo, r.serie, r.fecha_emision, r.ruc_contraparte, r.razon_contraparte,
+                 d["doc_afectado"] if d else "", d["fecha_doc_afectado"] if d else ""]
+                + [_cero_vacio(d["bases"].get(t)) if d else None for t in t_base]
+                + [_numero(r.sin_impuestos), _cero_vacio(d["descuento"]) if d else None]
+                + [_cero_vacio(d["iva"].get(t)) if d else None for t in t_iva]
+                + [iva] + [_cero_vacio(d[k]) if d else None for k, _ in extras] + [_numero(r.total)]
+                + ([_cero_vacio(sum(x["valor"] for x in ret if x["impuesto"] == "Renta")),
+                    _cero_vacio(sum(x["valor"] for x in ret if x["impuesto"] == "IVA"))] if hay_ret else [])
+                + [r.clave, r.origen, ", ".join(r.archivos), r.estado, "Sí" if r.anulado else ""])
+        hoja(titulo, cab, filas, anulado_col=len(cab) - 1)
+
+    # Retenciones: una fila por documento afectado, con renta e IVA lado a lado.
+    # recibidas = nos retuvieron (ventas); emitidas = retuvimos (compras)
+    for seccion, titulo, quien in (("recibidos", "Retenciones ventas", "Agente de retención"),
+                                   ("emitidos", "Retenciones compras", "Proveedor retenido")):
+        filas = []
+        for r in sorted((x for x in reg.datos.values() if x.seccion == seccion and desg[x.clave]
+                         and desg[x.clave]["retenciones"]),
+                        key=lambda x: (x.fecha_emision[6:10] + x.fecha_emision[3:5] + x.fecha_emision[:2], x.serie)):
+            por_doc: dict[str, list[dict]] = {}
+            for x in desg[r.clave]["retenciones"]:
+                por_doc.setdefault(x["doc"], []).append(x)
+            for doc, lineas in por_doc.items():
+                def parte(imp: str):
+                    ls = [x for x in lineas if x["impuesto"] == imp]
+                    if not ls:
+                        return [None, "", "", None]
+                    return [round(sum(x["base"] for x in ls), 2),
+                            " / ".join(f"{x['porcentaje']:g}%" for x in ls),
+                            " / ".join(x["codigo"] for x in ls), round(sum(x["valor"] for x in ls), 2)]
+                otros = [x for x in lineas if x["impuesto"] not in ("Renta", "IVA")]
+                renta, iva = parte("Renta"), parte("IVA")
+                filas.append([r.serie, r.fecha_emision, desg[r.clave].get("periodo_fiscal", ""),
+                              r.ruc_contraparte, r.razon_contraparte, lineas[0]["tipo_doc"], doc,
+                              lineas[0]["fecha_doc"], lineas[0]["sub_doc"], lineas[0]["iva_doc"],
+                              lineas[0]["total_doc"], *renta, *iva,
+                              _cero_vacio(round(sum(x["valor"] for x in otros), 2)),
+                              round(sum(x["valor"] for x in lineas), 2), r.clave, "Sí" if r.anulado else ""])
+        hoja(titulo, ["Serie retención", "Fecha emisión", "Periodo fiscal", "RUC", quien, "Tipo doc. afectado",
+                      "Doc. afectado", "Fecha doc. afectado", "Subtotal doc.", "IVA doc.", "Total doc.",
+                      "Base renta", "% renta", "Cód. renta", "Valor ret. renta",
+                      "Base IVA", "% IVA", "Cód. IVA", "Valor ret. IVA", "Otras ret. (ISD)",
+                      "Total retenido", "Clave de acceso", "Anulado"], filas, anulado_col=22)
 
     hoja("Anulados", ["Lado", "Identificación", "Razón social", "Tipo", "Serie", "Clave de acceso"],
          [[v.get("lado", ""), v.get("identificacion", ""), v.get("razon", ""), v.get("tipo", ""),

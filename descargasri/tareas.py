@@ -1,7 +1,7 @@
 """Recorridos de descarga como generadores.
 
 Cada tarea produce órdenes (Js, Navegar, Esperar, Python, Aviso, …) que el
-motor ejecuta en el navegador incorporado y le devuelve el resultado. Así la
+motor ejecuta en el navegador y le devuelve el resultado. Así la
 lógica se puede probar sin Qt ni internet.
 """
 
@@ -77,7 +77,7 @@ class IngresoCorrecto:
 
 @dataclass
 class MostrarNavegador:
-    """Pide el navegador con ventana. Devuelve True si estaba oculto y hubo que reabrirlo
+    """Muestra el navegador. Devuelve True si estaba cerrado y hubo que reabrirlo
     (en ese caso la sesión del SRI se perdió y hay que volver a entrar)."""
 
 
@@ -129,7 +129,6 @@ class Opciones:
     hoy: date = field(default_factory=date.today)
     reparados: list = field(default_factory=list, repr=False)  # archivos dañados que se volvieron a bajar
     revisar_todo: bool = False  # volver a consultar en el SRI los días de emitidos ya verificados
-    dias_recientes: int = 3     # estos últimos días siempre se vuelven a consultar
     cred: "Credenciales | None" = field(default=None, repr=False)
 
     @property
@@ -375,6 +374,7 @@ class Registros:
     def __init__(self, op: Opciones):
         self.op = op
         self.abiertos: dict[tuple[int, int], almacen.RegistroMes] = {}
+        self.indices_bloqueados: list[str] = []  # meses cuyo Excel no se pudo escribir
 
     def de(self, anio: int, mes: int) -> almacen.RegistroMes:
         k = (anio, mes)
@@ -382,13 +382,15 @@ class Registros:
             self.abiertos[k] = almacen.RegistroMes(almacen.carpeta_mes(self.op.carpeta, anio, mes))
         return self.abiertos[k]
 
-    def guardar(self) -> list[Path]:
-        rutas = []
+    def guardar(self) -> None:
+        self.indices_bloqueados = []
         for (a, m), reg in sorted(self.abiertos.items()):
             if reg.datos or reg.anulados:
                 reg.guardar()
-                rutas.append(almacen.escribir_indice(reg, a, m))
-        return rutas
+                try:
+                    almacen.escribir_indice(reg, a, m)
+                except OSError:  # en Windows, por ejemplo, si está abierto en Excel
+                    self.indices_bloqueados.append(f"{m:02d}/{a}")
 
 
 def bajar_link(link_id: str, ident: str) -> Tarea:
@@ -535,7 +537,12 @@ def unidad(op: Opciones, desc: str, fabrica: Callable[[], Tarea], intentos: int 
             if intento < intentos:
                 yield Aviso(f"{desc}: {e} Reintento {intento}/{intentos - 1} en {espera_ms // 1000} s.", "alerta")
                 yield Esperar(espera_ms)
-                yield from asegurar_sesion(op)
+                try:
+                    yield from asegurar_sesion(op)
+                except FallaFatal:
+                    raise
+                except Falla as e2:  # sigue contando como un intento fallido
+                    ultimo = e2
     yield Aviso(f"{desc}: no se pudo completar ({ultimo}). Vuelve a pulsar Descargar más tarde: "
                 "solo se bajará lo que falta.", "error")
     return None
@@ -676,6 +683,11 @@ def consultar_recibidos_verificado(op: Opciones, mes: int, tipo: str, reintentos
     reintenta y, si sigue, pide al usuario que pulse «Consultar» en la ventana del SRI."""
     sufijo = "tablaCompRecibidos"
 
+    def pagina_nueva() -> Tarea:
+        """Recarga la página: cada consulta rechazada deja su verificación usada."""
+        yield Navegar(portal.URL_RECIBIDOS)
+        yield from abrir_recibidos()
+
     def intentar() -> Tarea:
         for intento in range(reintentos + 1):
             r = yield Js(portal.consultar_recibidos(op.anio, mes, tipo))
@@ -689,15 +701,15 @@ def consultar_recibidos_verificado(op: Opciones, mes: int, tipo: str, reintentos
                 yield Aviso(f"El SRI respondió «{e['mensajes']}»; reintento en {espera_reintento_ms // 1000} s.",
                             "alerta")
                 yield Esperar(espera_reintento_ms)
+                yield from pagina_nueva()
         return None
 
     e = yield from intentar()
     if e is not None:
         return e
-    # Con el navegador oculto el SRI puede no aceptar la verificación: se abre con ventana.
+    # Se muestra el navegador; si estaba cerrado, se reabre y hay que volver a entrar.
     if (yield MostrarNavegador()):
-        yield Aviso("Sin ventana el SRI no aceptó la verificación; se abrió el navegador visible "
-                    "y se vuelve a entrar.", "alerta")
+        yield Aviso("El navegador estaba cerrado; se abrió de nuevo y se vuelve a entrar.", "alerta")
         if op.cred is not None and op.cred.clave:
             yield from iniciar_sesion(op.cred, silencioso=True)
         else:
@@ -707,25 +719,32 @@ def consultar_recibidos_verificado(op: Opciones, mes: int, tipo: str, reintentos
         e = yield from intentar()
         if e is not None:
             return e
-    # Lo resuelve el usuario: los filtros ya están puestos en la página.
-    yield Js(portal.js("D.marcar(); return true;"))
+    # Lo decide el SRI: se deja la página lista y el usuario pulsa «Consultar».
     yield Captcha(True)
-    yield Aviso("El SRI no aceptó la verificación automática. En la ventana del SRI pulsa «Consultar» "
-                "(los filtros ya están puestos); la descarga sigue sola.", "alerta")
+    yield Aviso("El SRI no aceptó la verificación automática. En la ventana del navegador pulsa el botón azul "
+                "«Consultar» (no el recuadro de reCAPTCHA); los filtros ya están puestos y la descarga sigue sola.",
+                "alerta")
     while True:
+        yield from pagina_nueva()
+        r = yield Js(portal.poner_filtros_recibidos(op.anio, mes, tipo))
+        if not r or not r.get("ok"):
+            raise Falla((r or {}).get("e", "No se pudieron poner los filtros de recibidos"))
+        yield Js(portal.js("D.marcar(); return true;"))
         e = yield from esperar_consulta(sufijo, entera=True, timeout_s=1800)
         if not _captcha_rechazado(e):
             yield Captcha(False)
             return e
-        yield Js(portal.js("D.marcar(); return true;"))
+        yield Aviso(f"El SRI volvió a responder «{e['mensajes']}». Espera un minuto y pulsa «Consultar» otra vez "
+                    "en la página recargada.", "alerta")
 
 
 def abrir_recibidos() -> Tarea:
-    hay = yield Js(portal.hay("document.getElementById('frmPrincipal:btnBuscar') && window.PrimeFaces"))
-    if not hay:
+    # La página crea su reCAPTCHA al terminar de cargar: consultar antes hace que el SRI la rechace.
+    lista = portal.hay("document.getElementById('frmPrincipal:btnBuscar') && window.PrimeFaces "
+                       "&& document.getElementById('g-recaptcha-response')")
+    if not (yield Js(lista)):
         yield Navegar(portal.URL_RECIBIDOS)
-        yield from esperar_condicion(portal.hay("document.getElementById('frmPrincipal:btnBuscar') && window.PrimeFaces"), bool, 60,
-                                     "abrir comprobantes recibidos")
+        yield from esperar_condicion(lista, bool, 60, "abrir comprobantes recibidos")
 
 
 def recibidos_tipo(op: Opciones, regs: Registros, res: Resumen, mes: int, tipo: str) -> Tarea:
@@ -762,6 +781,7 @@ class EstadoServicio:
     """Hasta qué fecha el servicio web ya no entrega XML (se aprende al vuelo)."""
     sin_xml_hasta: date | None = None
     fallos_seguidos: int = 0
+    hubo_fallo: bool = False  # sin respuesta en esta corrida: sus días no cuentan como revisados
 
     @property
     def caido(self) -> bool:
@@ -780,6 +800,7 @@ def pedir_xml_servicio(srv: EstadoServicio, clave: Clave) -> Tarea:
                 yield Esperar(3000)
                 continue
             srv.fallos_seguidos += 1
+            srv.hubo_fallo = True
             if srv.caido:
                 yield Aviso(f"El servicio web del SRI no responde ({ex}); el resto se baja en PDF.", "alerta")
             return None
@@ -885,12 +906,18 @@ def dias_del_mes(anio: int, mes: int, hoy: date) -> list[date]:
 TIPO_PORTAL_A_CLAVE = {"1": "01", "2": "03", "3": "04", "4": "05", "5": "06", "6": "07"}
 
 
+def llave_dia(op: Opciones, tipo: str, d: date) -> str:
+    """Un día revisado solo vale para el formato con el que se revisó."""
+    modo = "pdf" if op.solo_pdf else "ambos" if op.con_pdf else "xml"
+    return f"{modo}|{tipo}|{d.isoformat()}"
+
+
 def dia_ya_verificado(op: Opciones, regs: Registros, d: date, tipo: str) -> int | None:
     """Si el día se verificó completo antes y sus archivos siguen en la carpeta, devuelve cuántos tenía."""
-    if op.revisar_todo or (op.hoy - d).days < op.dias_recientes:
+    if op.revisar_todo:
         return None
     rmes = regs.de(d.year, d.month)
-    previo = rmes.dias_verificados.get(f"{tipo}|{d.isoformat()}")
+    previo = rmes.dias_verificados.get(llave_dia(op, tipo, d))
     if previo is None:
         return None
     if previo == 0:
@@ -926,6 +953,7 @@ def tarea_emitidos(op: Opciones, regs: Registros, res: Resumen, srv: EstadoServi
                    avance: Callable[[str], Tarea]) -> Tarea:
     yield from abrir_emitidos()
     dias = dias_del_mes(op.anio, mes, op.hoy)
+    fin_repaso = date(op.anio, mes, calendar.monthrange(op.anio, mes)[1]) + timedelta(days=DIAS_REPASO)
     if op.hoy.year == op.anio and op.hoy.month == mes:
         yield Aviso(f"Mes en curso: los emitidos se consultan hasta ayer. Los de hoy ({op.hoy:%d/%m/%Y}) "
                     "se podrán consultar desde mañana (el SRI no lo permite el mismo día).")
@@ -950,8 +978,9 @@ def tarea_emitidos(op: Opciones, regs: Registros, res: Resumen, srv: EstadoServi
                 total.sri += c.sri
                 total.leidos += c.leidos
                 total.guardados += c.guardados
-                if c.completo:
-                    regs.de(d.year, d.month).dias_verificados[f"{tipo}|{d.isoformat()}"] = c.sri
+                # antes del repaso aún pueden aparecer comprobantes autorizados con atraso
+                if c.completo and op.hoy > fin_repaso and not srv.hubo_fallo:
+                    regs.de(d.year, d.month).dias_verificados[llave_dia(op, tipo, d)] = c.sri
             yield from pausa(op)
         if saltados:
             yield Aviso(f"Emitidos {mes:02d}/{op.anio} · {nombre}: {saltados} día(s) ya verificados antes, "
@@ -1102,7 +1131,7 @@ def comprobacion(res: Resumen, regs: Registros, op: Opciones) -> Tarea:
         for d in difs:
             c = leer_clave(d.clave)
             if c and d.seccion == "emitidos":
-                rmes.dias_verificados.pop(f"{clave_a_portal.get(c.tipo)}|{c.fecha.isoformat()}", None)
+                rmes.dias_verificados.pop(llave_dia(op, clave_a_portal.get(c.tipo), c.fecha), None)
         de_archivo = [d for d in difs if d.fuente == "Archivo"]
         if revisados and not de_archivo:
             yield Aviso(f"✔ Archivos revisados ({mes:02d}/{op.anio}): los {revisados} comprobantes tienen su "
@@ -1175,7 +1204,11 @@ def descargar(op: Opciones, cred: Credenciales | None = None) -> Tarea:
                             "con la extensión .dañado y se volvieron a bajar del SRI.", "alerta")
             if op.solo_pdf:
                 for mes in meses:
-                    ruta, docs, pags, excl = almacen.consolidar_pdf(op.carpeta, regs.de(op.anio, mes), op.anio, mes)
+                    ruta, docs, pags, excl, omitidos = almacen.consolidar_pdf(
+                        op.carpeta, regs.de(op.anio, mes), op.anio, mes)
+                    if omitidos:
+                        yield Aviso(f"No entraron al consolidado {len(omitidos)} PDF ilegible(s): "
+                                    + ", ".join(omitidos[:5]) + ("…" if len(omitidos) > 5 else ""), "error")
                     if ruta:
                         yield Aviso(f"Consolidado para imprimir: {ruta.name} — {docs} documento(s), {pags} página(s)"
                                     + (f"; se dejaron fuera {excl} anulado(s)." if excl else "."), "ok")
@@ -1188,6 +1221,9 @@ def descargar(op: Opciones, cred: Credenciales | None = None) -> Tarea:
         if cred is not None:
             cred.clave = ""  # la clave solo vive en memoria mientras dura la descarga
         op.cred = None
+    if regs.indices_bloqueados:
+        yield Aviso(f"No se pudo actualizar el Excel índice de {', '.join(regs.indices_bloqueados)}: "
+                    "ciérralo y pulsa Descargar otra vez. Los comprobantes sí quedaron guardados.", "alerta")
     yield Aviso(
         f"{res.nuevos} nuevo(s) ({res.xml_portal} XML del portal, {res.xml_servicio} XML del servicio web, "
         f"{res.pdf} PDF), {res.existentes} ya existían, {res.anulados} anulado(s).", "info")

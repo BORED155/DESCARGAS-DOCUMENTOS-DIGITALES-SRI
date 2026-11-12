@@ -26,15 +26,101 @@ MESES = ["Enero", "Febrero", "Marzo", "Abril", "Mayo", "Junio", "Julio", "Agosto
          "Octubre", "Noviembre", "Diciembre"]
 COLORES = {"info": "#333333", "ok": "#1b7a2e", "alerta": "#b26a00", "error": "#c62828"}
 
-ESTILO_BOTONES = """
-QPushButton#descargar { background:#2e7d32; color:white; font-weight:bold; padding:8px; border-radius:4px; }
-QPushButton#descargar:disabled { background:#a5c9a7; }
-QPushButton#detener { background:#c62828; color:white; font-weight:bold; padding:8px; border-radius:4px; }
-QPushButton#detener:disabled { background:#e3a5a5; }
-QPushButton#sesion { background:#222; color:white; padding:6px; border-radius:4px; }
-QLabel#captcha { background:#fff3cd; color:#7a5200; border:1px solid #e0b84c; padding:8px; font-weight:bold; }
-QLabel#empresa { font-size:13px; font-weight:bold; }
+# Tema de toda la app (también lo hereda la ventana de Configuración)
+TEMA = """
+QWidget { font-size:10pt; color:#1f2937; }
+QMainWindow, QDialog, QScrollArea, QScrollArea > QWidget > QWidget { background:#f3f5f9; }
+QToolTip { background:#111827; color:white; border:none; padding:6px 8px; border-radius:6px; }
+
+QLabel#cabecera { font-size:16pt; font-weight:600; color:#0f172a; }
+QLabel#subtitulo { color:#64748b; }
+
+QGroupBox { background:white; border:1px solid #e2e8f0; border-radius:12px;
+            margin-top:22px; padding:6px 10px 8px 10px; }
+QGroupBox::title { subcontrol-origin:margin; subcontrol-position:top left; left:4px; top:4px;
+                   color:#475569; font-weight:600; }
+
+QLineEdit, QComboBox, QSpinBox { background:white; border:1px solid #cbd5e1; border-radius:8px;
+                                 padding:5px 8px; selection-background-color:#2563eb; }
+QLineEdit:hover, QComboBox:hover, QSpinBox:hover { border-color:#94a3b8; }
+QLineEdit:focus, QComboBox:focus, QSpinBox:focus { border:1px solid #2563eb; }
+QLineEdit:disabled { background:#f1f5f9; color:#94a3b8; }
+QComboBox::drop-down { border:none; width:26px; }
+QComboBox::down-arrow, QSpinBox::down-arrow { image:url("@ABAJO@"); width:10px; height:10px; }
+QSpinBox::up-arrow { image:url("@ARRIBA@"); width:10px; height:10px; }
+QSpinBox { padding-right:24px; }
+QSpinBox::up-button, QSpinBox::down-button { border:none; background:transparent; width:22px; }
+QSpinBox::up-button { subcontrol-position:top right; margin-top:3px; }
+QSpinBox::down-button { subcontrol-position:bottom right; margin-bottom:3px; }
+QComboBox QAbstractItemView { background:white; border:1px solid #e2e8f0; border-radius:8px;
+                              selection-background-color:#eff6ff; selection-color:#1d4ed8; padding:4px; }
+
+QPushButton, QToolButton { background:white; border:1px solid #cbd5e1; border-radius:8px;
+                           padding:5px 14px; font-weight:500; }
+QPushButton:hover, QToolButton:hover { background:#f8fafc; border-color:#94a3b8; }
+QPushButton:pressed, QToolButton:pressed, QToolButton:checked { background:#e2e8f0; }
+QPushButton:disabled { color:#94a3b8; background:#f8fafc; border-color:#e2e8f0; }
+
+QPushButton#descargar { background:#16a34a; border:none; color:white; font-size:11pt;
+                        font-weight:600; padding:10px; }
+QPushButton#descargar:hover { background:#15803d; }
+QPushButton#descargar:disabled { background:#bbf7d0; color:white; }
+QPushButton#detener { background:white; border:1px solid #fca5a5; color:#dc2626; font-size:11pt;
+                      font-weight:600; padding:10px; }
+QPushButton#detener:hover { background:#fef2f2; }
+QPushButton#detener:disabled { border-color:#e2e8f0; color:#cbd5e1; }
+QPushButton#sesion { background:#0f172a; border:none; color:white; }
+QPushButton#sesion:hover { background:#1e293b; }
+
+QCheckBox { spacing:8px; }
+QCheckBox:disabled { color:#94a3b8; }
+
+QProgressBar { background:#e2e8f0; border:none; border-radius:5px; height:10px;
+               max-height:10px; text-align:center; color:transparent; }
+QProgressBar::chunk { background:#2563eb; border-radius:5px; }
+
+QTextEdit#registro { background:white; border:1px solid #e2e8f0; border-radius:12px; padding:8px; }
+
+QLabel#captcha { background:#fffbeb; color:#92400e; border:1px solid #fcd34d; border-radius:10px;
+                 padding:10px; font-weight:600; }
+QLabel#empresa { background:#eff6ff; color:#1e3a8a; border-radius:10px; padding:10px 12px;
+                 font-size:11pt; font-weight:600; }
+QLabel#ayuda, QLabel#pie { color:#64748b; }
+QLabel#paso { color:#475569; }
+
+QScrollBar:vertical { background:transparent; width:10px; margin:2px; }
+QScrollBar::handle:vertical { background:#cbd5e1; border-radius:4px; min-height:30px; }
+QScrollBar::handle:vertical:hover { background:#94a3b8; }
+QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height:0; }
 """
+
+
+def aplicar_tema(app: QApplication) -> None:
+    from PySide6.QtGui import QColor, QPalette
+
+    app.setStyle("Fusion")
+    pal = app.palette()
+    pal.setColor(QPalette.Highlight, QColor("#2563eb"))  # casillas marcadas y selección
+    pal.setColor(QPalette.Window, QColor("#f3f5f9"))
+    pal.setColor(QPalette.Base, QColor("white"))
+    pal.setColor(QPalette.Text, QColor("#1f2937"))
+    pal.setColor(QPalette.WindowText, QColor("#1f2937"))
+    pal.setColor(QPalette.ButtonText, QColor("#1f2937"))
+    app.setPalette(pal)
+    # flechas como SVG en la carpeta de datos: así no dependen de cómo se empaquete la app
+    carpeta = Path(QStandardPaths.writableLocation(QStandardPaths.AppLocalDataLocation))
+    flechas = {}
+    for nombre, puntos in (("ABAJO", "1,3 5,7 9,3"), ("ARRIBA", "1,7 5,3 9,7")):
+        ruta = carpeta / f"flecha-{nombre.lower()}.svg"
+        try:
+            carpeta.mkdir(parents=True, exist_ok=True)
+            ruta.write_text('<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><polyline '
+                            f'points="{puntos}" fill="none" stroke="#64748b" stroke-width="1.6" '
+                            'stroke-linecap="round" stroke-linejoin="round"/></svg>', encoding="utf-8")
+        except OSError:
+            pass  # sin flechas dibujadas, pero la lista sigue funcionando
+        flechas[nombre] = ruta.as_posix()
+    app.setStyleSheet(TEMA.replace("@ABAJO@", flechas["ABAJO"]).replace("@ARRIBA@", flechas["ARRIBA"]))
 
 
 class _SenalDetector(QObject):
@@ -45,10 +131,14 @@ class _SenalDetector(QObject):
 class Ventana(QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle(f"{NOMBRE_APP} {__version__}")
+        self.setWindowTitle(NOMBRE_APP)
+        self.lbl_version = QLabel(f"v{__version__}")  # versión en la esquina superior izquierda
+        self.lbl_version.setStyleSheet("color: #94a3b8; font-size: 8pt; padding: 3px 10px 0 10px;")
+        self.setMenuWidget(self.lbl_version)
         self.ajustes = QSettings("Leninsodu", "DescargasSRI")
         self.empresa: dict | None = None
         self._abierto_por_app = False
+        self._cerrar_al_terminar = False
 
         datos = Path(QStandardPaths.writableLocation(QStandardPaths.AppLocalDataLocation))
         self.nav = Navegador(datos / "perfil-navegador")
@@ -70,8 +160,12 @@ class Ventana(QMainWindow):
         scroll.setWidgetResizable(True)
         scroll.setWidget(panel)
         self.setCentralWidget(scroll)
-        self.resize(1080, 700)
-        self.setStyleSheet(ESTILO_BOTONES)
+        aplicar_tema(QApplication.instance())
+        # abrir con todo a la vista (medido ya con el tema), sin pasar del espacio libre de la pantalla
+        necesita = panel.sizeHint()
+        libre = QApplication.primaryScreen().availableGeometry()
+        self.resize(min(max(1080, necesita.width() + 24), libre.width()),
+                    min(necesita.height() + self.lbl_version.sizeHint().height() + 60, libre.height() - 40))
 
         self._reloj = QTimer(self)
         self._reloj.timeout.connect(self._detectar_empresa)
@@ -119,8 +213,17 @@ class Ventana(QMainWindow):
         derecha.setMinimumWidth(420)
         columnas.addWidget(izquierda, 0)
         columnas.addWidget(derecha, 1)
+        columnas.setContentsMargins(18, 14, 18, 14)
+        columnas.setSpacing(18)
         lay = QVBoxLayout(izquierda)
-        lay.setContentsMargins(0, 0, 6, 0)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(4)
+        cab = QLabel("Descargas SRI")
+        cab.setObjectName("cabecera")
+        sub = QLabel("Comprobantes electrónicos del mes, listos para contabilidad y ATS")
+        sub.setObjectName("subtitulo")
+        lay.addWidget(cab)
+        lay.addWidget(sub)
 
         g = QGroupBox("Ingreso al SRI en línea")
         gl = QGridLayout(g)
@@ -209,23 +312,41 @@ class Ventana(QMainWindow):
             gl.addWidget(c, i // 2, i % 2)
         self.chk_revisar = QCheckBox("Volver a revisar todo en el SRI (más lento)")
         self.chk_revisar.setToolTip("Consulta otra vez los días de emitidos que ya se verificaron completos")
-        gl.addWidget(self.chk_revisar, 4, 0, 1, 2)
+        gl.addWidget(self.chk_revisar, 5, 0, 1, 2)
         fila_formato = QHBoxLayout()
-        fila_formato.addWidget(QLabel("Formato:"))
+        fila_formato.addWidget(QLabel("¿Para qué lo vas a usar?"))
         self.cmb_formato = QComboBox()
-        self.cmb_formato.addItem("XML (o PDF si el SRI no da el XML)", "xml")
-        self.cmb_formato.addItem("Solo PDF (RIDE), para imprimir", "pdf")
-        self.cmb_formato.addItem("XML y PDF", "ambos")
+        ayudas = {
+            "xml": "Baja los XML: sirven para el editor de ATS y el Excel sale con todos los valores "
+                   "(subtotales e IVA por tarifa, retenciones).",
+            "ambos": "Igual que la primera opción y además el PDF de cada comprobante, para verlo o enviarlo. "
+                     "Tarda más.",
+            "pdf": "Solo PDF, ordenados por grupo y unidos en un consolidado listo para imprimir. "
+                   "NO sirve para el ATS y el Excel sale sin el detalle de valores.",
+        }
+        self.cmb_formato.addItem("Contabilidad y ATS (XML) — recomendado", "xml")
+        self.cmb_formato.addItem("Contabilidad y ATS + PDF de cada comprobante", "ambos")
+        self.cmb_formato.addItem("Solo para imprimir (PDF)", "pdf")
+        for i in range(self.cmb_formato.count()):
+            self.cmb_formato.setItemData(i, ayudas[self.cmb_formato.itemData(i)], Qt.ToolTipRole)
         guardado = str(self.ajustes.value("formato", "") or ("ambos" if self.ajustes.value("pdf", "false") == "true"
                                                              else "xml"))
         self.cmb_formato.setCurrentIndex(max(0, self.cmb_formato.findData(guardado)))
         fila_formato.addWidget(self.cmb_formato, 1)
         gl.addLayout(fila_formato, 3, 0, 1, 2)
+        ayuda_formato = QLabel()
+        ayuda_formato.setWordWrap(True)
+        ayuda_formato.setObjectName("ayuda")
+        mostrar = lambda: ayuda_formato.setText(ayudas[self.cmb_formato.currentData()])
+        self.cmb_formato.currentIndexChanged.connect(mostrar)
+        mostrar()
+        gl.addWidget(ayuda_formato, 4, 0, 1, 2)
         lay.addWidget(g)
 
         lay.addStretch(1)
         lay = QVBoxLayout(derecha)
-        lay.setContentsMargins(6, 0, 0, 0)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(10)
 
         g = QGroupBox("Carpeta de destino")
         gl = QHBoxLayout(g)
@@ -251,7 +372,9 @@ class Ventana(QMainWindow):
         fila.addWidget(self.btn_detener, 1)
         lay.addLayout(fila)
 
-        self.lbl_captcha = QLabel("El SRI pide resolver el captcha.\nResuélvelo en la página; la descarga sigue sola.")
+        self.lbl_captcha = QLabel("El SRI pide una acción en la ventana del navegador.\n"
+                                  "Si ves imágenes, resuélvelas; si no, pulsa el botón azul «Consultar». "
+                                  "La descarga sigue sola.")
         self.lbl_captcha.setObjectName("captcha")
         self.lbl_captcha.setWordWrap(True)
         self.lbl_captcha.hide()
@@ -261,11 +384,14 @@ class Ventana(QMainWindow):
         self.barra.setFormat("%p%")
         lay.addWidget(self.barra)
         self.lbl_paso = QLabel("")
+        self.lbl_paso.setObjectName("paso")
         self.lbl_paso.setWordWrap(True)
         lay.addWidget(self.lbl_paso)
 
         self.registro = QTextEdit()
         self.registro.setReadOnly(True)
+        self.registro.setObjectName("registro")
+        self.registro.setPlaceholderText("Aquí verás el avance de la descarga.")
         self.registro.setFont(QFont("Monospace", 9))
         self.registro.setMinimumHeight(220)
         lay.addWidget(self.registro, 1)
@@ -287,7 +413,7 @@ class Ventana(QMainWindow):
         self.btn_sesion.clicked.connect(self._cerrar_sesion)
         fila.addWidget(self.btn_sesion)
         self.lbl_navegador = QLabel("")
-        self.lbl_navegador.setStyleSheet("color:#666")
+        self.lbl_navegador.setObjectName("pie")
         lay.addWidget(self.lbl_navegador)
         return p
 
@@ -428,7 +554,7 @@ class Ventana(QMainWindow):
         self._cargar_empresas((usuario, ci))
 
     def _ver_navegador(self):
-        if not self.nav.disponible() or self.nav.es_oculto():
+        if not self.nav.disponible():
             exe = str(self.ajustes.value("navegador", "") or "") or None
             QApplication.setOverrideCursor(Qt.WaitCursor)
             try:
@@ -471,14 +597,10 @@ class Ventana(QMainWindow):
             res = {"abierto": False, "emp": None}
             try:
                 if self.nav.disponible():
-                    if self.nav.es_oculto():  # navegador sin ventana de una versión anterior: no sirve
-                        self.nav.cerrar_navegador()
-                        res["huerfano"] = True
-                    else:
-                        res["abierto"] = True
-                        v = self.nav.evaluar(portal.empresa(), 3)
-                        if isinstance(v, dict) and not v.get("login"):
-                            res["emp"] = v.get("emp")
+                    res["abierto"] = True
+                    v = self.nav.evaluar(portal.empresa(), 3)
+                    if isinstance(v, dict) and not v.get("login"):
+                        res["emp"] = v.get("emp")
             except Exception:
                 pass
             self._senal_detector.listo.emit(res)
@@ -487,8 +609,6 @@ class Ventana(QMainWindow):
 
     def _empresa_detectada(self, res: dict):
         self._detectando = False
-        if res.get("huerfano"):
-            self._log("Se cerró un navegador oculto que había quedado de una vez anterior.", "info")
         emp = res.get("emp")
         if not res.get("abierto") or not emp:
             if self.empresa and not res.get("abierto"):
@@ -579,14 +699,7 @@ class Ventana(QMainWindow):
     def _log(self, texto: str, nivel: str = "info"):
         color = COLORES.get(nivel, "#333")
         self.registro.append(f'<span style="color:{color}">{html.escape(texto)}</span>')
-        try:
-            from datetime import datetime
-            ruta = Path(QStandardPaths.writableLocation(QStandardPaths.AppLocalDataLocation)) / "registro.log"
-            ruta.parent.mkdir(parents=True, exist_ok=True)
-            with ruta.open("a", encoding="utf-8") as f:
-                f.write(f"{datetime.now():%Y-%m-%d %H:%M:%S} [{nivel}] {texto}\n")
-        except OSError:
-            pass
+        self._log_archivo(texto, nivel)
 
     def _progreso(self, hecho: int, total: int, texto: str):
         self.barra.setMaximum(max(total, 1))
@@ -595,12 +708,13 @@ class Ventana(QMainWindow):
         if hecho % 10 == 0 or hecho == total:
             self._log_archivo(f"progreso {hecho}/{total} {texto}")
 
-    def _log_archivo(self, texto: str):
+    def _log_archivo(self, texto: str, nivel: str = "paso"):
         try:
             from datetime import datetime
             ruta = Path(QStandardPaths.writableLocation(QStandardPaths.AppLocalDataLocation)) / "registro.log"
+            ruta.parent.mkdir(parents=True, exist_ok=True)
             with ruta.open("a", encoding="utf-8") as f:
-                f.write(f"{datetime.now():%Y-%m-%d %H:%M:%S} [paso] {texto}\n")
+                f.write(f"{datetime.now():%Y-%m-%d %H:%M:%S} [{nivel}] {texto}\n")
         except OSError:
             pass
 
@@ -611,6 +725,10 @@ class Ventana(QMainWindow):
             self.activateWindow()
 
     def _terminado(self, ok: bool, msg: str):
+        self.motor.esperar_fin()  # la señal llega un instante antes de que el hilo acabe
+        if self._cerrar_al_terminar:
+            self.close()
+            return
         pendiente, self._pendiente = self._pendiente, None
         if not ok and "no aceptó el ingreso" in msg and pendiente:
             usuario, ci, _ = pendiente
@@ -633,12 +751,13 @@ class Ventana(QMainWindow):
 
     def closeEvent(self, e):
         if self.motor.ocupado:
-            r = QMessageBox.question(self, NOMBRE_APP, "Hay una descarga en curso. ¿Detenerla y salir?")
-            if r != QMessageBox.Yes:
-                e.ignore()
-                return
-            self.motor.detener()
-            self.motor.esperar_fin(8000)
+            e.ignore()  # se cierra desde _terminado: destruir un hilo en marcha rompe la app
+            if not self._cerrar_al_terminar and QMessageBox.question(
+                    self, NOMBRE_APP, "Hay una descarga en curso. ¿Detenerla y salir?") == QMessageBox.Yes:
+                self._cerrar_al_terminar = True
+                self.motor.detener()
+                self._log("Deteniendo la descarga; la app se cerrará enseguida.", "info")
+            return
         self._guardar_ajustes()
         if self._abierto_por_app:
             try:  # cerrar el Brave que abrió la app (termina la sesión del SRI)

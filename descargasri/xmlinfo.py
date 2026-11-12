@@ -11,6 +11,7 @@ from dataclasses import dataclass
 class Info:
     estado: str = ""
     clave: str = ""
+    clave_acceso: str = ""  # la del comprobante; en los antiguos difiere de numeroAutorizacion
     fecha_autorizacion: str = ""
     tipo_doc: str = ""
     serie: str = ""
@@ -60,7 +61,8 @@ def leer(contenido: bytes) -> Info:
     info.tipo_doc = comp.tag
     it = comp.find("infoTributaria")
     if it is not None:
-        info.clave = info.clave or (it.findtext("claveAcceso") or "")
+        info.clave_acceso = it.findtext("claveAcceso") or ""
+        info.clave = info.clave or info.clave_acceso
         info.ruc_emisor = it.findtext("ruc") or ""
         info.razon_emisor = it.findtext("razonSocial") or ""
         info.serie = f"{it.findtext('estab') or ''}-{it.findtext('ptoEmi') or ''}-{it.findtext('secuencial') or ''}"
@@ -124,3 +126,98 @@ def leer_ride(contenido: bytes) -> Info:
     if m:
         info.total = m.group(1)
     return info
+
+
+# --- desglose de valores para el Excel ----------------------------------------------
+
+# codigoPorcentaje del IVA (tabla 17 de la ficha técnica del SRI)
+TARIFAS_IVA = {"0": "0%", "2": "12%", "3": "14%", "4": "15%", "5": "5%", "6": "No objeto",
+               "7": "Exento", "8": "8%", "10": "13%"}
+IMPUESTO_RET = {"1": "Renta", "2": "IVA", "6": "ISD"}
+TIPO_DOC_SRI = {"01": "Factura", "03": "Liquidación de compra", "04": "Nota de crédito",
+                "05": "Nota de débito", "12": "Doc. inst. financieras"}
+
+
+def _f(texto) -> float:
+    try:
+        return float((texto or "0").strip())
+    except ValueError:
+        return 0.0
+
+
+def _num_doc(texto: str) -> str:
+    """«001001000000123» → «001-001-000000123» (el SRI lo da con o sin guiones)."""
+    t = (texto or "").strip()
+    return f"{t[:3]}-{t[3:6]}-{t[6:]}" if len(t) == 15 and t.isdigit() else t
+
+
+def _suma_impuestos(nodos, codigo_tag: str, valor_tag: str, d: dict) -> None:
+    for n in nodos:
+        cod, pct = n.findtext(codigo_tag) or "", n.findtext("codigoPorcentaje") or ""
+        if cod == "2":
+            tarifa = TARIFAS_IVA.get(pct, f"cód. {pct}")
+            d["bases"][tarifa] = d["bases"].get(tarifa, 0.0) + _f(n.findtext("baseImponible"))
+            d["iva"][tarifa] = d["iva"].get(tarifa, 0.0) + _f(n.findtext(valor_tag))
+        elif cod == "3":
+            d["ice"] += _f(n.findtext(valor_tag))
+        elif cod == "5":
+            d["irbpnr"] += _f(n.findtext(valor_tag))
+
+
+def desglose(contenido: bytes) -> dict | None:
+    """Subtotales e IVA por tarifa, documento afectado y retenciones de un XML <autorizacion>.
+
+    retenciones: una fila por línea retenida, con el documento de sustento al que afecta."""
+    raiz = ET.fromstring(contenido)
+    if raiz.tag.rsplit("}", 1)[-1] != "autorizacion":
+        raiz = next((n for n in raiz.iter() if n.tag.rsplit("}", 1)[-1] == "autorizacion"), raiz)
+    texto = (raiz.findtext("comprobante") or "").strip()
+    if not texto:
+        return None
+    comp = ET.fromstring(texto.encode("utf-8"))
+    d = {"bases": {}, "iva": {}, "ice": 0.0, "irbpnr": 0.0, "descuento": 0.0, "propina": 0.0,
+         "doc_afectado": "", "fecha_doc_afectado": "", "motivo": "", "retenciones": []}
+    campos = _CAMPOS.get(comp.tag)
+    info = comp.find(campos[0]) if campos else None
+    if info is None:
+        return d
+    if comp.tag in ("factura", "liquidacionCompra", "notaCredito"):
+        _suma_impuestos(info.findall("totalConImpuestos/totalImpuesto"), "codigo", "valor", d)
+        d["descuento"] = _f(info.findtext("totalDescuento"))
+        d["propina"] = _f(info.findtext("propina"))
+    elif comp.tag == "notaDebito":
+        _suma_impuestos(info.findall("impuestos/impuesto"), "codigo", "valor", d)
+    if comp.tag in ("notaCredito", "notaDebito"):
+        d["doc_afectado"] = _num_doc(info.findtext("numDocModificado") or "")
+        d["fecha_doc_afectado"] = info.findtext("fechaEmisionDocSustento") or ""
+        d["motivo"] = (info.findtext("motivo") or "") if comp.tag == "notaCredito" else \
+            "; ".join(m.findtext("razon") or "" for m in comp.findall("motivos/motivo"))
+    if comp.tag == "comprobanteRetencion":
+        d["periodo_fiscal"] = info.findtext("periodoFiscal") or ""
+        # versión 1.0: impuestos/impuesto, cada línea trae su documento de sustento
+        for n in comp.findall("impuestos/impuesto"):
+            d["retenciones"].append({
+                "doc": _num_doc(n.findtext("numDocSustento") or ""),
+                "tipo_doc": TIPO_DOC_SRI.get(n.findtext("codDocSustento") or "", n.findtext("codDocSustento") or ""),
+                "fecha_doc": n.findtext("fechaEmisionDocSustento") or "",
+                "impuesto": IMPUESTO_RET.get(n.findtext("codigo") or "", n.findtext("codigo") or ""),
+                "codigo": n.findtext("codigoRetencion") or "",
+                "base": _f(n.findtext("baseImponible")), "porcentaje": _f(n.findtext("porcentajeRetener")),
+                "valor": _f(n.findtext("valorRetenido")), "sub_doc": None, "iva_doc": None, "total_doc": None})
+        # versión 2.0: docsSustento/docSustento con sus retenciones y los valores de la factura
+        for s in comp.findall("docsSustento/docSustento"):
+            iva_doc = sum(_f(i.findtext("valorImpuesto")) for i in s.findall("impuestosDocSustento/impuestoDocSustento")
+                          if (i.findtext("codImpuestoDocSustento") or "") == "2")
+            comunes = {"doc": _num_doc(s.findtext("numDocSustento") or ""),
+                       "tipo_doc": TIPO_DOC_SRI.get(s.findtext("codDocSustento") or "", s.findtext("codDocSustento") or ""),
+                       "fecha_doc": s.findtext("fechaEmisionDocSustento") or "",
+                       "sub_doc": _f(s.findtext("totalSinImpuestos")), "iva_doc": iva_doc,
+                       "total_doc": _f(s.findtext("importeTotal"))}
+            for n in s.findall("retenciones/retencion"):
+                d["retenciones"].append({**comunes,
+                    "impuesto": IMPUESTO_RET.get(n.findtext("codigo") or "", n.findtext("codigo") or ""),
+                    "codigo": n.findtext("codigoRetencion") or "",
+                    "base": _f(n.findtext("baseImponible")), "porcentaje": _f(n.findtext("porcentajeRetener")),
+                    "valor": _f(n.findtext("valorRetenido"))})
+        d["doc_afectado"] = ", ".join(dict.fromkeys(r["doc"] for r in d["retenciones"] if r["doc"]))
+    return d
