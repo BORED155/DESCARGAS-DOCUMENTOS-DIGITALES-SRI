@@ -55,3 +55,9 @@ python3 -m venv .venv && .venv/bin/pip install -e .[dev]
 .venv/bin/descargasri
 ```
 Las pruebas usan solo datos ficticios.
+
+## Versión Windows
+GitHub Actions arma el `.exe` en Windows (`.github/workflows/windows.yml`): en la pestaña
+**Actions → Versión Windows → Run workflow**, o al subir una etiqueta `v*`. El resultado es
+`DescargasSRI-windows.zip`; se descomprime y se abre `DescargasSRI.exe`. Necesita Brave,
+Chrome o Edge instalado.
