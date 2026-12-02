@@ -10,3 +10,4 @@ dist/
 *.pdf
 *.xlsx
 registro.json
+dist-windows/

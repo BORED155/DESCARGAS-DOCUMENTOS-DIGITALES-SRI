@@ -76,21 +76,23 @@ def test_registro_fusiona_y_marca_anulados(tmp_path: Path):
     cl = clave(date(2026, 3, 5), "01", RUC_PROVEEDOR)
     for n in ("a.xml", "a.pdf"):
         (tmp_path / n).write_text("x")
-    reg = almacen.RegistroMes(tmp_path / "2026-03")
+    reg = almacen.RegistroMes(almacen.carpeta_mes(tmp_path, 2026, 3))
     reg.poner(almacen.Registro(clave=cl, seccion="recibidos", tipo="Factura", total="10,50", archivos=["a.xml"]))
     reg.poner_anulado(cl, {"lado": "recibidos"})
     reg.guardar()
-    otra = almacen.RegistroMes(tmp_path / "2026-03")
+    otra = almacen.RegistroMes(almacen.carpeta_mes(tmp_path, 2026, 3))
     otra.poner(almacen.Registro(clave=cl, seccion="recibidos", tipo="Factura", archivos=["a.pdf"]))
     assert otra.datos[cl].anulado
     assert otra.datos[cl].archivos == ["a.pdf", "a.xml"]
     ruta = almacen.escribir_indice(otra, 2026, 3)
     from openpyxl import load_workbook
     wb = load_workbook(ruta)
-    assert wb.sheetnames == ["Resumen", "Recibidos", "Emitidos", "Retenciones ventas", "Retenciones compras",
+    assert wb.sheetnames == ["Resumen", "Compras", "Ventas", "Retenciones ventas", "Retenciones compras",
                              "Anulados", "Comprobación", "Diferencias"]
-    ws = wb["Recibidos"]
+    ws = wb["Compras"]
     assert ws.cell(2, ws.max_column).value == "Sí"
+    assert [c.value for c in wb["Resumen"][1]][:2] == ["Empresa", tmp_path.name]
+    assert tmp_path.name in ws.oddHeader.center.text
 
 
 def _xml_aut(cuerpo: str) -> bytes:
@@ -123,7 +125,7 @@ def test_indice_desglosa_tarifas_y_retenciones(tmp_path: Path):
               "<porcentajeRetener>10</porcentajeRetener><valorRetenido>10</valorRetenido><codDocSustento>01</codDocSustento>"
               "<numDocSustento>002001000000099</numDocSustento><fechaEmisionDocSustento>01/03/2026</fechaEmisionDocSustento>"
               "</impuesto></impuestos></comprobanteRetencion>")
-    reg = almacen.RegistroMes(tmp_path / "2026-03")
+    reg = almacen.RegistroMes(almacen.carpeta_mes(tmp_path, 2026, 3))
     for i, (sec, tipo, xml) in enumerate((("emitidos", "Factura", fac), ("emitidos", "Nota de crédito", nc),
                                           ("recibidos", "Comprobante de retención", ret_v2),
                                           ("emitidos", "Comprobante de retención", ret_v1))):
@@ -135,14 +137,25 @@ def test_indice_desglosa_tarifas_y_retenciones(tmp_path: Path):
     def filas(nombre):
         ws = wb[nombre]
         cab = [c.value for c in ws[1]]
-        return [dict(zip(cab, (c.value for c in fila))) for fila in ws.iter_rows(min_row=2)]
+        todas = [dict(zip(cab, (c.value for c in fila))) for fila in ws.iter_rows(min_row=2)]
+        return [f for f in todas if any(f.values()) and not str(f[cab[0]]).startswith("TOTAL")]
 
-    em = {f["Tipo"]: f for f in filas("Emitidos")}
+    def totales(nombre):
+        ws = wb[nombre]
+        cab = [c.value for c in ws[1]]
+        return {fila[0].value: dict(zip(cab, (c.value for c in fila))) for fila in ws.iter_rows(min_row=2)
+                if str(fila[0].value or "").startswith("TOTAL")}
+
+    em = {f["Tipo"]: f for f in filas("Ventas")}
     f = em["Factura"]
     assert (f["Subtotal 15%"], f["Subtotal 8%"], f["Subtotal 5%"], f["Subtotal 0%"]) == (100, 50, 20, 130)
     assert (f["IVA 15%"], f["IVA 8%"], f["IVA 5%"], f["IVA total"]) == (15, 4, 1, 20)
     assert em["Nota de crédito"]["Doc. afectado"] == "001-001-000000010"
     assert em["Comprobante de retención"]["Ret. renta"] == 10
+    assert filas("Compras") == []  # la retención recibida solo sale en «Retenciones ventas»
+    tv = totales("Ventas")  # un total por tipo: la nota de crédito no se suma a las facturas
+    assert tv["TOTAL Factura"]["Subtotal 15%"] == 100 and tv["TOTAL Nota de crédito"]["Subtotal 15%"] == 10
+    assert totales("Retenciones ventas")["TOTAL"]["Total retenido"] == 11.25
     (v,) = filas("Retenciones ventas")
     assert v["Doc. afectado"] == "001-001-000000010" and v["Subtotal doc."] == 300 and v["IVA doc."] == 20
     assert (v["Base renta"], v["% renta"], v["Valor ret. renta"]) == (300, "1.75%", 5.25)
@@ -350,18 +363,18 @@ def test_descarga_completa_simulada(escenario):
     res = ejecutar(tareas.descargar(op), falso, avisos)
     assert res.xml_portal == 53            # las dos páginas (se pide 500 por página)
     assert res.errores == 0
-    mes = op.carpeta / "2026-03"
-    assert len(list((mes / "recibidos" / "facturas").glob("*.xml"))) == 53
+    mes = almacen.carpeta_mes(op.carpeta, 2026, 3)
+    assert len(list((mes / almacen.CONTABILIDAD / "recibidos" / "facturas").glob("*.xml"))) == 53
     # emitido reciente: XML del servicio web; el que el SRI ya no da: PDF
-    assert (mes / "emitidos" / "facturas" / "2026-03-02 CLIENTE FICTICIO Factura 001-002-000000454.xml").is_file()
-    assert (mes / "emitidos" / "facturas" / "2026-03-02 CLIENTE 000000455 Factura 001-002-000000455.pdf").is_file()
-    assert (mes / "emitidos" / "retenciones" / "2026-03-03 CLIENTE 000000012 Retención 001-002-000000012.pdf").is_file()
-    assert (mes / "recibidos" / "facturas" / "2026-03-01 PROVEEDOR FICTICIO Factura 001-001-000000001.xml").is_file()
+    assert (mes / almacen.CONTABILIDAD / "emitidos" / "facturas" / "2026-03-02 CLIENTE FICTICIO Factura 001-002-000000454.xml").is_file()
+    assert (mes / almacen.CONTABILIDAD / "emitidos" / "facturas" / "2026-03-02 CLIENTE 000000455 Factura 001-002-000000455.pdf").is_file()
+    assert (mes / almacen.CONTABILIDAD / "emitidos" / "retenciones" / "2026-03-03 CLIENTE 000000012 Retención 001-002-000000012.pdf").is_file()
+    assert (mes / almacen.CONTABILIDAD / "recibidos" / "facturas" / "2026-03-01 PROVEEDOR FICTICIO Factura 001-001-000000001.xml").is_file()
     assert res.xml_servicio == 1 and res.anulados == 1
     datos = json.loads((mes / "registro.json").read_text(encoding="utf-8"))
     assert datos["comprobantes"][rec[0][0]]["anulado"] is True
     assert datos["comprobantes"][emi_reciente]["razon_contraparte"] == "CLIENTE FICTICIO"
-    assert (mes / "indice 2026-03.xlsx").is_file()
+    assert (mes / "indice 2026-03 EMPRESA FICTICIA S.A.xlsx").is_file()
     assert res.completo
     assert any(a.startswith("COMPLETO") for a in avisos)
     assert any("✔ Recibidos · Factura: SRI 53 · en carpeta 53" in a for a in avisos)
@@ -502,6 +515,31 @@ def test_login_con_cedula_y_clave_incorrecta():
     assert emp["ruc"] == "1700000003001"
 
 
+class LoginCaducado(LoginFalso):
+    """Sesión caducada: la página de recibidos carga y luego redirige al ingreso."""
+    def __init__(self):
+        super().__init__(None)
+        self.vista = 0
+
+    def js(self, codigo: str):
+        t = codigo[len(portal.LIB):] if codigo.startswith(portal.LIB) else codigo
+        if self.vista == 0 and "btnBuscar')" in t:
+            self.vista = 1
+            return True
+        if self.vista < 2 and "kc-form-login'), url" in t:
+            return {"login": False, "url": "x"}
+        if self.vista == 1 and "D.empresa()" in t:
+            self.vista = 2
+            return {"url": "x/openid-connect/auth", "emp": None, "login": True}
+        return super().js(codigo)
+
+
+def test_login_con_sesion_caducada_entra_sin_error():
+    f = LoginCaducado()
+    emp = correr_login(f, tareas.Credenciales(RUC_EMPRESA, "buena"))
+    assert f.ingresos == [RUC_EMPRESA] and emp["ruc"] == RUC_EMPRESA
+
+
 def test_credenciales_no_muestran_la_clave():
     assert "secreta" not in repr(tareas.Credenciales(RUC_EMPRESA, "secreta"))
 
@@ -621,7 +659,7 @@ def test_segunda_vez_no_vuelve_a_consultar_dias_verificados(escenario):
     assert any("día(s) ya verificados" in a for a in avisos)
 
     # si se borra un archivo emitido, ese día se vuelve a consultar y se baja solo ese
-    (op.carpeta / "2026-03" / "emitidos" / "facturas" / "2026-03-02 CLIENTE 000000455 Factura 001-002-000000455.pdf").unlink()
+    (almacen.carpeta_mes(op.carpeta, 2026, 3) / almacen.CONTABILIDAD / "emitidos" / "facturas" / "2026-03-02 CLIENTE 000000455 Factura 001-002-000000455.pdf").unlink()
     p3 = PortalFalso(falso.recibidos, falso.emitidos, falso.anulados)
     res3 = _correr(tareas.descargar(op), p3, [])
     assert res3.completo and res3.nuevos == 1 and p3.consultas == 2
@@ -636,7 +674,7 @@ def test_segunda_vez_no_vuelve_a_consultar_dias_verificados(escenario):
 def test_archivos_con_nombre_antiguo_se_renombran_sin_bajar(escenario):
     falso, op, rec, *_ = escenario
     op.emitidos = op.anulados = False
-    carpeta = op.carpeta / "2026-03" / "recibidos" / "facturas"
+    carpeta = almacen.carpeta_mes(op.carpeta, 2026, 3) / almacen.CONTABILIDAD / "recibidos" / "facturas"
     carpeta.mkdir(parents=True)
     for cl, xml in rec[:5]:  # 5 ya bajados con la versión anterior (nombre = clave)
         (carpeta / f"{cl}.xml").write_bytes(xml)
@@ -667,7 +705,7 @@ def test_revision_detecta_archivo_cambiado(escenario):
     falso, op, rec, *_ = escenario
     op.emitidos = op.anulados = False
     _correr(tareas.descargar(op), falso, [])
-    carpeta = op.carpeta / "2026-03" / "recibidos" / "facturas"
+    carpeta = almacen.carpeta_mes(op.carpeta, 2026, 3) / almacen.CONTABILIDAD / "recibidos" / "facturas"
     a, b = sorted(carpeta.iterdir())[:2]
     a.write_bytes(b.read_bytes())          # un XML reemplazado por otro comprobante
     sorted(carpeta.iterdir())[5].write_text("<html>error</html>")  # otro dañado
@@ -679,7 +717,7 @@ def test_revision_detecta_archivo_cambiado(escenario):
     assert any("2 archivo(s) dañados o cambiados" in x for x in avisos)
     assert len(list(carpeta.glob("*.dañado"))) == 2
     assert len(list(carpeta.glob("*.xml"))) == 53
-    datos = json.loads((op.carpeta / "2026-03" / "registro.json").read_text(encoding="utf-8"))
+    datos = json.loads((almacen.carpeta_mes(op.carpeta, 2026, 3) / "registro.json").read_text(encoding="utf-8"))
     assert datos["diferencias"] == []
 
 
@@ -688,8 +726,8 @@ def test_revision_marca_archivo_que_falta_sin_volver_a_consultar(escenario, tmp_
     falso, op, rec, *_ = escenario
     op.emitidos = op.anulados = False
     _correr(tareas.descargar(op), falso, [])
-    rmes = almacen.RegistroMes(op.carpeta / "2026-03")
-    primero = sorted((op.carpeta / "2026-03" / "recibidos" / "facturas").iterdir())[0]
+    rmes = almacen.RegistroMes(almacen.carpeta_mes(op.carpeta, 2026, 3))
+    primero = sorted((almacen.carpeta_mes(op.carpeta, 2026, 3) / almacen.CONTABILIDAD / "recibidos" / "facturas").iterdir())[0]
     primero.unlink()
     revisados, difs = verificacion.revisar_archivos(op.carpeta, rmes)
     assert revisados == 53 and len(difs) == 1 and difs[0].problema == "no hay archivo en la carpeta"
@@ -707,7 +745,7 @@ def test_dia_verificado_con_archivo_danado_se_repara(escenario):
     op.hoy = date(2026, 4, 30)
     op.recibidos = op.anulados = False
     _correr(tareas.descargar(op), falso, [])
-    pdf = op.carpeta / "2026-03" / "emitidos" / "facturas" / "2026-03-02 CLIENTE 000000455 Factura 001-002-000000455.pdf"
+    pdf = almacen.carpeta_mes(op.carpeta, 2026, 3) / almacen.CONTABILIDAD / "emitidos" / "facturas" / "2026-03-02 CLIENTE 000000455 Factura 001-002-000000455.pdf"
     pdf.write_bytes(b"%PDF-1.4 roto")
     # 2.ª vez: ese día ya no cuenta como verificado; se consulta, se aparta el dañado y se baja otra vez
     p2 = PortalFalso({}, falso.emitidos, [])
@@ -802,13 +840,13 @@ def test_solo_pdf(escenario):
     op.solo_pdf = True
     avisos: list = []
     res = _correr(tareas.descargar(op), falso, avisos)
-    pdf = op.carpeta / "2026-03" / "PDF"
+    pdf = almacen.carpeta_mes(op.carpeta, 2026, 3) / almacen.IMPRIMIR
     assert res.completo
     assert len(list((pdf / "Compras").glob("*.pdf"))) == 53
     assert (pdf / "Ventas" / "2026-03-02 CLIENTE 000000454 Factura 001-002-000000454.pdf").is_file()
     assert (pdf / "Retenciones compras" / "2026-03-03 CLIENTE 000000012 Retención 001-002-000000012.pdf").is_file()
-    assert not list((op.carpeta / "2026-03").rglob("*.xml"))   # ningún XML
-    assert not (op.carpeta / "2026-03" / "recibidos").exists()  # todo va a la carpeta PDF
+    assert not list((almacen.carpeta_mes(op.carpeta, 2026, 3)).rglob("*.xml"))   # ningún XML
+    assert not (almacen.carpeta_mes(op.carpeta, 2026, 3) / almacen.CONTABILIDAD / "recibidos").exists()  # todo va a la carpeta PDF
     # consolidado: 53 compras + 2 ventas + 1 retención, menos 1 anulado (rec[0])
     cons = pdf / "Consolidado 2026-03.pdf"
     lector = PdfReader(str(cons))
@@ -818,20 +856,35 @@ def test_solo_pdf(escenario):
     assert any("55 documento(s), 55 página(s); se dejaron fuera 1 anulado(s)" in a for a in avisos)
 
 
-def test_solo_pdf_despues_de_xml_copia_y_baja_los_pdf(escenario):
+def test_completa_crea_las_dos_carpetas(escenario):
+    from pypdf import PdfReader
+    falso, op, *_ = escenario
+    op.con_pdf = True
+    avisos: list = []
+    res = _correr(tareas.descargar(op), falso, avisos)
+    mes = almacen.carpeta_mes(op.carpeta, 2026, 3)
+    assert res.completo
+    assert len(list((mes / almacen.CONTABILIDAD / "recibidos" / "facturas").glob("*.xml"))) == 53
+    assert not list((mes / almacen.CONTABILIDAD / "recibidos").rglob("*.pdf"))  # los PDF van a imprimir
+    assert len(list((mes / almacen.IMPRIMIR / "Compras").glob("*.pdf"))) == 53
+    assert len(PdfReader(str(mes / almacen.IMPRIMIR / "Consolidado 2026-03.pdf")).pages) == 55
+    assert any("55 documento(s), 55 página(s); se dejaron fuera 1 anulado(s)" in a for a in avisos)
+
+
+def test_solo_pdf_despues_de_completa_reusa_y_baja_lo_que_falta(escenario):
     falso, op, rec, *_ = escenario
     op.emitidos = op.anulados = False
     op.con_pdf = True
-    _correr(tareas.descargar(op), falso, [])            # primero XML y PDF en recibidos/
-    (op.carpeta / "2026-03" / "recibidos" / "facturas").joinpath(
+    _correr(tareas.descargar(op), falso, [])            # primero la completa (XML y PDF)
+    (almacen.carpeta_mes(op.carpeta, 2026, 3) / almacen.IMPRIMIR / "Compras").joinpath(
         "2026-03-01 PROVEEDOR FICTICIO Factura 001-001-000000001.pdf").unlink()
     op.con_pdf, op.solo_pdf = False, True
     p2 = PortalFalso(falso.recibidos, {}, [])
     res = _correr(tareas.descargar(op), p2, [])
-    compras = op.carpeta / "2026-03" / "PDF" / "Compras"
+    compras = almacen.carpeta_mes(op.carpeta, 2026, 3) / almacen.IMPRIMIR / "Compras"
     assert res.completo and len(list(compras.glob("*.pdf"))) == 53
-    assert res.pdf == 1   # solo se bajó el que faltaba; los otros 52 se copiaron
-    assert len(list((op.carpeta / "2026-03" / "recibidos" / "facturas").glob("*.xml"))) == 53
+    assert res.pdf == 1   # solo se bajó el que faltaba; los otros 52 ya estaban
+    assert len(list((almacen.carpeta_mes(op.carpeta, 2026, 3) / almacen.CONTABILIDAD / "recibidos" / "facturas").glob("*.xml"))) == 53
 
 
 def test_solo_se_reconoce_el_navegador_del_perfil(tmp_path):
@@ -888,7 +941,7 @@ def test_cambiar_de_solo_pdf_a_xml_baja_los_xml(escenario, monkeypatch):
     p = _nuevo(falso)
     res = _correr(tareas.descargar(op), p, [])
     assert p.consultas > 0 and res.xml_servicio == 3
-    assert len(list((op.carpeta / "2026-03" / "emitidos").rglob("*.xml"))) == 3
+    assert len(list((almacen.carpeta_mes(op.carpeta, 2026, 3) / almacen.CONTABILIDAD / "emitidos").rglob("*.xml"))) == 3
 
 
 def test_cambiar_de_xml_y_pdf_a_solo_pdf_llena_la_carpeta_pdf(escenario):
@@ -897,7 +950,7 @@ def test_cambiar_de_xml_y_pdf_a_solo_pdf_llena_la_carpeta_pdf(escenario):
     _correr(tareas.descargar(op), falso, [])
     op.con_pdf, op.solo_pdf = False, True
     res = _correr(tareas.descargar(op), _nuevo(falso), [])
-    pdf = op.carpeta / "2026-03" / "PDF"
+    pdf = almacen.carpeta_mes(op.carpeta, 2026, 3) / almacen.IMPRIMIR
     assert res.completo and len(list((pdf / "Ventas").glob("*.pdf"))) == 2
     assert (pdf / "Consolidado 2026-03.pdf").is_file()
 
@@ -937,7 +990,7 @@ def test_indice_bloqueado_no_detiene_la_descarga(escenario, monkeypatch):
     monkeypatch.setattr(almacen, "escribir_indice", bloqueado)
     avisos: list = []
     res = _correr(tareas.descargar(op), falso, avisos)
-    assert res.completo and (op.carpeta / "2026-03" / "registro.json").is_file()
+    assert res.completo and (almacen.carpeta_mes(op.carpeta, 2026, 3) / "registro.json").is_file()
     assert any("No se pudo actualizar el Excel índice de 03/2026" in a for a in avisos)
 
 
@@ -975,10 +1028,10 @@ def test_xml_antiguo_con_autorizacion_de_37_digitos_es_valido(tmp_path):
 
 
 def test_consolidado_informa_los_pdf_ilegibles(tmp_path):
-    reg = almacen.RegistroMes(tmp_path / "2026-03")
+    reg = almacen.RegistroMes(almacen.carpeta_mes(tmp_path, 2026, 3))
     for i in range(3):
         cl = clave(date(2026, 3, 2), "01", RUC_EMPRESA, sec=i + 1)
-        rel = f"2026-03/PDF/Ventas/{i}.pdf"
+        rel = f"2026/03 Marzo/{almacen.IMPRIMIR}/Ventas/{i}.pdf"
         (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
         (tmp_path / rel).write_bytes(ride_pdf(cl, "C") if i else b"%PDF-1.4 roto")
         reg.poner(almacen.Registro(clave=cl, seccion="emitidos", archivos=[rel]))

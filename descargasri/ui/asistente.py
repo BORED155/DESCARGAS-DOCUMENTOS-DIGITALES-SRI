@@ -193,9 +193,9 @@ class Asistente(QDialog):
 
     def _carpeta(self) -> QWidget:
         w, l = self._pagina("¿Dónde guardar los comprobantes?")
-        exp = QLabel("Dentro de esta carpeta se crea una carpeta por empresa y, adentro, una por mes:\n\n"
+        exp = QLabel("Dentro de esta carpeta se crea una carpeta por empresa y, adentro, una por año y mes:\n\n"
                      "   1790000000001 - EMPRESA S.A./\n"
-                     "      2026-06/  recibidos/  emitidos/  indice 2026-06.xlsx")
+                     "      2026/  06 Junio/  CONTABILIDAD - ATS/  PDF - IMPRIMIR/  indice 2026-06 EMPRESA S.A..xlsx")
         exp.setWordWrap(True)
         l.addWidget(exp)
         fila = QHBoxLayout()

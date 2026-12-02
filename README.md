@@ -31,21 +31,26 @@ esté abierta.
 
 ## Carpetas
 ```
-<carpeta>/<RUC> - <RAZÓN SOCIAL>/<AAAA-MM>/
-    recibidos/<tipo>/AAAA-MM-DD PROVEEDOR Tipo 001-001-000000123.xml
-    emitidos/<tipo>/AAAA-MM-DD CLIENTE Tipo 001-001-000000123.xml | .pdf
+<carpeta>/<RUC> - <RAZÓN SOCIAL>/<AAAA>/<MM Mes>/      p. ej. 2026/10 Octubre/
+    CONTABILIDAD - ATS/
+        recibidos/<tipo>/AAAA-MM-DD PROVEEDOR Tipo 001-001-000000123.xml
+        emitidos/<tipo>/AAAA-MM-DD CLIENTE Tipo 001-001-000000123.xml | .pdf
+    PDF - IMPRIMIR/
+        Consolidado AAAA-MM.pdf
+        Compras/  Notas de crédito compras/  Notas de débito compras/  Retenciones compras/
+        Liquidaciones de compra/  Ventas/  Notas de crédito ventas/  Notas de débito ventas/
+        Retenciones ventas/  Liquidaciones recibidas/  Guías de remisión/
     registro.json
-    indice AAAA-MM.xlsx
+    indice AAAA-MM RAZÓN SOCIAL.xlsx
 ```
-Con el formato **«Solo PDF»** los RIDE van a una carpeta aparte, por grupo contable, con un
-consolidado para imprimir (marcadores por grupo y documento; los anulados no entran):
-```
-<AAAA-MM>/PDF/
-    Consolidado AAAA-MM.pdf
-    Compras/  Notas de crédito compras/  Notas de débito compras/  Retenciones compras/
-    Liquidaciones de compra/  Ventas/  Notas de crédito ventas/  Notas de débito ventas/
-    Retenciones ventas/  Liquidaciones recibidas/  Guías de remisión/
-```
+Según la opción elegida en «¿Para qué lo vas a usar?»:
+
+| Opción | Crea |
+|---|---|
+| 1. Contabilidad - ATS (Recomendado) | `CONTABILIDAD - ATS` (XML; Excel con todos los valores) |
+| 2. PDF (Solo para imprimir) | `PDF - IMPRIMIR` (PDF por grupo + consolidado; los anulados no entran) |
+| 3. Contabilidad - ATS + PDF (Completa) | las dos |
+
 Lo que ya existe no se vuelve a bajar.
 
 ## Desarrollo
@@ -56,8 +61,9 @@ python3 -m venv .venv && .venv/bin/pip install -e .[dev]
 ```
 Las pruebas usan solo datos ficticios.
 
-## Versión Windows
-GitHub Actions arma el `.exe` en Windows (`.github/workflows/windows.yml`): en la pestaña
-**Actions → Versión Windows → Run workflow**, o al subir una etiqueta `v*`. El resultado es
-`DescargasSRI-windows.zip`; se descomprime y se abre `DescargasSRI.exe`. Necesita Brave,
-Chrome o Edge instalado.
+## Versiones Windows y Linux
+GitHub Actions arma ambas (`.github/workflows/windows.yml`): en la pestaña
+**Actions → Versiones Windows y Linux → Run workflow**, o al subir una etiqueta `v*` (que además
+las publica en **Releases**). Windows: `DescargasSRI-windows.zip`, se descomprime y se abre
+`DescargasSRI.exe`. Linux: `DescargasSRI-linux.tar.gz`, se descomprime y se abre
+`DescargasSRI/DescargasSRI`. Necesita Brave, Chrome o Edge instalado.

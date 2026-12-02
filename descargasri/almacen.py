@@ -1,10 +1,12 @@
 """Dónde y cómo se guardan los comprobantes descargados.
 
-    <base>/<RUC> - <RAZÓN SOCIAL>/<AAAA-MM>/
-        recibidos/<tipo>/AAAA-MM-DD PROVEEDOR Tipo serie.xml   (y .pdf si se pidió el RIDE)
-        emitidos/<tipo>/AAAA-MM-DD CLIENTE Tipo serie.xml      (o .pdf cuando el SRI ya no da el XML)
+    <base>/<RUC> - <RAZÓN SOCIAL>/<AAAA>/<MM Mes>/
+        CONTABILIDAD - ATS/
+            recibidos/<tipo>/AAAA-MM-DD PROVEEDOR Tipo serie.xml
+            emitidos/<tipo>/AAAA-MM-DD CLIENTE Tipo serie.xml  (o .pdf cuando el SRI ya no da el XML)
+        PDF - IMPRIMIR/                (si se pidió el PDF: por grupo contable + consolidado)
         registro.json                  (lo descargado en ese mes)
-        indice AAAA-MM.xlsx            (resumen para revisar)
+        indice AAAA-MM RAZÓN SOCIAL.xlsx  (resumen para revisar)
 """
 
 from __future__ import annotations
@@ -18,6 +20,10 @@ from pathlib import Path
 from .clave import Clave
 
 SECCIONES = ("recibidos", "emitidos")
+MESES = ["Enero", "Febrero", "Marzo", "Abril", "Mayo", "Junio", "Julio", "Agosto", "Septiembre",
+         "Octubre", "Noviembre", "Diciembre"]
+CONTABILIDAD = "CONTABILIDAD - ATS"
+IMPRIMIR = "PDF - IMPRIMIR"
 
 
 def nombre_seguro(texto: str, largo: int = 80, puntos_al_final: bool = False) -> str:
@@ -36,7 +42,7 @@ def carpeta_empresa(base: Path, ruc: str, razon: str) -> Path:
 
 
 def carpeta_mes(base_empresa: Path, anio: int, mes: int) -> Path:
-    return Path(base_empresa) / f"{anio:04d}-{mes:02d}"
+    return Path(base_empresa) / f"{anio:04d}" / f"{mes:02d} {MESES[mes - 1]}"
 
 
 TIPO_EN_NOMBRE = {
@@ -47,7 +53,7 @@ TIPO_EN_NOMBRE = {
 
 def carpeta_comprobante(base_empresa: Path, seccion: str, clave: Clave) -> Path:
     f = clave.fecha
-    return carpeta_mes(base_empresa, f.year, f.month) / seccion / clave.carpeta_tipo
+    return carpeta_mes(base_empresa, f.year, f.month) / CONTABILIDAD / seccion / clave.carpeta_tipo
 
 
 def ruta_comprobante(base_empresa: Path, seccion: str, clave: Clave, extension: str) -> Path:
@@ -62,7 +68,7 @@ def nombre_archivo(clave: Clave, contraparte: str, extension: str) -> str:
     return f"{clave.fecha:%Y-%m-%d} {quien} {tipo} {clave.serie}{extension}"
 
 
-# Carpeta «PDF» (opción «Solo PDF»): grupos contables, en el orden del consolidado.
+# Carpeta «PDF - IMPRIMIR» (opciones con PDF): grupos contables, en el orden del consolidado.
 #   (sección, código de tipo en la clave) -> nombre de la carpeta
 GRUPOS_PDF: list[tuple[tuple[str, str], str]] = [
     (("recibidos", "01"), "Compras"),
@@ -87,7 +93,7 @@ def grupo_pdf(seccion: str, clave: Clave) -> str:
 
 def carpeta_pdf(base_empresa: Path, clave: Clave) -> Path:
     f = clave.fecha
-    return carpeta_mes(base_empresa, f.year, f.month) / "PDF"
+    return carpeta_mes(base_empresa, f.year, f.month) / IMPRIMIR
 
 
 def ruta_pdf_agrupada(base_empresa: Path, seccion: str, clave: Clave, contraparte: str) -> Path:
@@ -96,7 +102,7 @@ def ruta_pdf_agrupada(base_empresa: Path, seccion: str, clave: Clave, contrapart
 
 def consolidar_pdf(base_empresa: Path, reg: "RegistroMes", anio: int, mes: int
                   ) -> tuple[Path | None, int, int, int, list[str]]:
-    """Une los PDF de la carpeta «PDF» del mes en un solo archivo con marcadores.
+    """Une los PDF del mes en un solo archivo con marcadores.
 
     Orden: grupo contable, fecha, serie. Los anulados no entran.
     Devuelve (ruta, documentos unidos, páginas, anulados excluidos, PDF ilegibles omitidos)."""
@@ -104,15 +110,16 @@ def consolidar_pdf(base_empresa: Path, reg: "RegistroMes", anio: int, mes: int
 
     from .clave import leer_clave
 
-    carpeta = carpeta_mes(base_empresa, anio, mes) / "PDF"
+    carpeta = carpeta_mes(base_empresa, anio, mes) / IMPRIMIR
     filas = []
     excluidos = 0
     for r in reg.datos.values():
         c = leer_clave(r.clave)
         if not c:
             continue
-        pdfs = [Path(base_empresa) / a for a in r.archivos
-                if a.lower().endswith(".pdf") and "/PDF/" in "/" + a.replace("\\", "/")]
+        # el de «PDF - IMPRIMIR» va primero (en emitidos antiguos puede haber otro en CONTABILIDAD)
+        pdfs = sorted((Path(base_empresa) / a for a in r.archivos if a.lower().endswith(".pdf")),
+                      key=lambda p: IMPRIMIR not in p.parts)
         pdfs = [p for p in pdfs if p.is_file()]
         if not pdfs:
             continue
@@ -180,6 +187,7 @@ class RegistroMes:
 
     def __init__(self, carpeta: Path):
         self.carpeta = Path(carpeta)
+        self.base = self.carpeta.parent.parent  # carpeta de la empresa: <empresa>/<AAAA>/<MM Mes>
         self.ruta = self.carpeta / "registro.json"
         self.datos: dict[str, Registro] = {}
         self.anulados: dict[str, dict] = {}
@@ -203,7 +211,7 @@ class RegistroMes:
         previo = self.datos.get(r.clave)
         if previo:
             # conservar archivos ya bajados (que sigan existiendo) y la marca de anulado
-            base = self.carpeta.parent
+            base = self.base
             viejos = [x for x in previo.archivos if (base / x).is_file() or not base.is_dir()]
             r.archivos = sorted(set(viejos) | set(r.archivos))
             r.anulado = r.anulado or previo.anulado
@@ -271,7 +279,7 @@ def _desglose_de(reg: "RegistroMes", r: Registro) -> dict | None:
     """Desglose leído del XML ya guardado (None si solo hay PDF o el XML no se lee)."""
     from . import xmlinfo
 
-    base = reg.carpeta.parent
+    base = reg.base
     for a in r.archivos:
         ruta = base / a
         if ruta.suffix.lower() == ".xml" and ruta.is_file():
@@ -293,7 +301,8 @@ def escribir_indice(reg: RegistroMes, anio: int, mes: int) -> Path:
     fondo = PatternFill("solid", fgColor="DDEBF7")
     rojo = PatternFill("solid", fgColor="F8D7DA")
 
-    def hoja(titulo: str, cabecera: list[str], filas: list[list], anulado_col: int | None = None):
+    def hoja(titulo: str, cabecera: list[str], filas: list[list], anulado_col: int | None = None,
+             totales: bool = False):
         ws = wb.create_sheet(titulo)
         ws.append(cabecera)
         for c in ws[1]:
@@ -312,6 +321,22 @@ def escribir_indice(reg: RegistroMes, anio: int, mes: int) -> Path:
             ws.column_dimensions[get_column_letter(i)].width = min(max(10, largo + 2), 60)
         ws.freeze_panes = "A2"
         ws.auto_filter.ref = ws.dimensions
+        if totales and filas:
+            # un total por tipo (en Ventas no se mezclan facturas con notas de crédito); sin anulados
+            validas = [f for f in filas if anulado_col is None or f[anulado_col] != "Sí"]
+            grupos = sorted({f[0] for f in validas}) if titulo in ("Compras", "Ventas") else [None]
+            ws.append([])
+            for g in grupos:
+                gf = [f for f in validas if g is None or f[0] == g]
+                fila = [round(sum(f[i] for f in gf if isinstance(f[i], (int, float))), 2)
+                        if any(isinstance(f[i], (int, float)) for f in filas) else None
+                        for i in range(len(cabecera))]
+                fila[0] = f"TOTAL {g}" if g else "TOTAL"
+                ws.append(fila)
+                for c in ws[ws.max_row]:
+                    c.font = negrita
+                    if isinstance(c.value, float):
+                        c.number_format = "#,##0.00"
 
     desg = {k: _desglose_de(reg, r) for k, r in reg.datos.items()}
     fijas = ("15%", "8%", "5%", "0%")  # siempre visibles; otras tarifas solo si aparecen
@@ -321,8 +346,10 @@ def escribir_indice(reg: RegistroMes, anio: int, mes: int) -> Path:
         vistas = {t for r in regs if desg[r.clave] for t in desg[r.clave][clave_dict]}
         return [t for t in orden if t in fijas or t in vistas] + sorted(vistas - set(orden))
 
-    for seccion, titulo, quien in (("recibidos", "Recibidos", "emisor"), ("emitidos", "Emitidos", "receptor")):
-        regs = sorted((x for x in reg.datos.values() if x.seccion == seccion),
+    for seccion, titulo, quien in (("recibidos", "Compras", "emisor"), ("emitidos", "Ventas", "receptor")):
+        # las retenciones recibidas van solo en «Retenciones ventas», no en Compras
+        regs = sorted((x for x in reg.datos.values() if x.seccion == seccion
+                       and not (seccion == "recibidos" and "retenci" in x.tipo.lower())),
                       key=lambda x: (x.tipo, x.fecha_emision[6:10] + x.fecha_emision[3:5] + x.fecha_emision[:2], x.serie))
         t_base = tarifas("bases", regs)
         t_iva = [t for t in tarifas("iva", regs) if t not in ("0%", "No objeto", "Exento")]
@@ -350,7 +377,7 @@ def escribir_indice(reg: RegistroMes, anio: int, mes: int) -> Path:
                 + ([_cero_vacio(sum(x["valor"] for x in ret if x["impuesto"] == "Renta")),
                     _cero_vacio(sum(x["valor"] for x in ret if x["impuesto"] == "IVA"))] if hay_ret else [])
                 + [r.clave, r.origen, ", ".join(r.archivos), r.estado, "Sí" if r.anulado else ""])
-        hoja(titulo, cab, filas, anulado_col=len(cab) - 1)
+        hoja(titulo, cab, filas, anulado_col=len(cab) - 1, totales=True)
 
     # Retenciones: una fila por documento afectado, con renta e IVA lado a lado.
     # recibidas = nos retuvieron (ventas); emitidas = retuvimos (compras)
@@ -383,7 +410,7 @@ def escribir_indice(reg: RegistroMes, anio: int, mes: int) -> Path:
                       "Doc. afectado", "Fecha doc. afectado", "Subtotal doc.", "IVA doc.", "Total doc.",
                       "Base renta", "% renta", "Cód. renta", "Valor ret. renta",
                       "Base IVA", "% IVA", "Cód. IVA", "Valor ret. IVA", "Otras ret. (ISD)",
-                      "Total retenido", "Clave de acceso", "Anulado"], filas, anulado_col=22)
+                      "Total retenido", "Clave de acceso", "Anulado"], filas, anulado_col=22, totales=True)
 
     hoja("Anulados", ["Lado", "Identificación", "Razón social", "Tipo", "Serie", "Clave de acceso"],
          [[v.get("lado", ""), v.get("identificacion", ""), v.get("razon", ""), v.get("tipo", ""),
@@ -412,11 +439,14 @@ def escribir_indice(reg: RegistroMes, anio: int, mes: int) -> Path:
            d.get("fecha", ""), d.get("contraparte", ""), d.get("problema", ""), d.get("clave", "")]
           for d in reg.diferencias] or [["", "", "", "", "", "", "Sin diferencias: todo coincide", ""]])
 
+    empresa = reg.base.name  # la carpeta de la empresa: «RUC - RAZÓN SOCIAL»
     resumen = wb.create_sheet("Resumen", 0)
+    resumen.append(["Empresa", empresa])
     resumen.append(["Periodo", f"{anio:04d}-{mes:02d}"])
+    resumen["A1"].font = resumen["B1"].font = negrita
     resumen.append([])
     resumen.append(["Sección", "Tipo", "Cantidad", "Total"])
-    for c in resumen[3]:
+    for c in resumen[4]:
         c.font = negrita
         c.fill = fondo
     grupos: dict[tuple[str, str], list[float]] = {}
@@ -428,7 +458,11 @@ def escribir_indice(reg: RegistroMes, anio: int, mes: int) -> Path:
         n = _numero(r.total)
         g[1] += n if isinstance(n, float) else 0.0
     for (s, t), (n, tot) in sorted(grupos.items()):
-        resumen.append([s.capitalize(), t, n, round(tot, 2)])
+        if "retenci" in t.lower():
+            hoja_r = "Retenciones ventas" if s == "recibidos" else "Retenciones compras"
+        else:
+            hoja_r = "Compras" if s == "recibidos" else "Ventas"
+        resumen.append([hoja_r, t, n, round(tot, 2)])
     resumen.append([])
     resumen.append(["Anulados (no sumados)", "", len(reg.anulados)])
     revisado = (reg.comprobacion.get("_revisado") or {}).get("fecha", "")
@@ -437,7 +471,11 @@ def escribir_indice(reg: RegistroMes, anio: int, mes: int) -> Path:
     for col, ancho in zip("ABCD", (22, 30, 10, 14)):
         resumen.column_dimensions[col].width = ancho
 
+    for ws in wb.worksheets:  # al imprimir cualquier hoja sale de qué empresa es
+        ws.oddHeader.center.text = f"{empresa} · {anio:04d}-{mes:02d}"
     reg.carpeta.mkdir(parents=True, exist_ok=True)
-    ruta = reg.carpeta / f"indice {anio:04d}-{mes:02d}.xlsx"
+    razon = empresa.split(" - ", 1)[-1]  # el RUC ya está en el nombre de la carpeta
+    ruta = reg.carpeta / f"indice {anio:04d}-{mes:02d} {razon}.xlsx"
+    (reg.carpeta / f"indice {anio:04d}-{mes:02d}.xlsx").unlink(missing_ok=True)  # nombre de versiones anteriores
     wb.save(ruta)
     return ruta

@@ -203,8 +203,16 @@ def iniciar_sesion(cred: Credenciales, silencioso: bool = False) -> Tarea:
         if hay:
             break
         yield Esperar(750)
+    emp = None
     if not estado.get("login"):
-        emp = yield from comprobar_sesion()
+        try:
+            emp = yield from comprobar_sesion()
+        except Falla:
+            # la sesión guardada caducó: el SRI redirige al ingreso un instante después de cargar
+            yield Navegar(portal.URL_RECIBIDOS)
+            yield from esperar_condicion(portal.hay("document.getElementById('kc-form-login')"), bool, 45,
+                                         "abrir la página de ingreso")
+    if emp is not None:
         if cred.corresponde(emp["ruc"]) and cred.verificar and cred.clave:
             yield Aviso("Se vuelve a entrar para comprobar la clave antes de guardarla.")
             yield BorrarSesion()
@@ -429,21 +437,21 @@ def existente(op: Opciones, regs: "Registros", seccion: str, clave: Clave, ext: 
 
 
 def existente_pdf(op: Opciones, regs: "Registros", seccion: str, clave: Clave, contraparte: str = "") -> Path | None:
-    """PDF ya guardado. Con «Solo PDF» debe estar en la carpeta PDF: si está en otra, se copia."""
+    """PDF ya guardado. Si se pidió el PDF debe estar en «PDF - IMPRIMIR»: si está en otra, se copia."""
     encontrado = existente(op, regs, seccion, clave, ".pdf", contraparte)
-    if not op.solo_pdf:
+    if not (op.solo_pdf or op.con_pdf):
         return encontrado
-    # buscar también uno ya puesto en la carpeta PDF (de una ejecución anterior)
+    # buscar también uno ya puesto en «PDF - IMPRIMIR» (de una ejecución anterior)
     rmes = regs.de(clave.fecha.year, clave.fecha.month)
     previo = rmes.datos.get(clave.texto)
     for a in (previo.archivos if previo else []):
         r = op.carpeta / a
-        if r.suffix.lower() == ".pdf" and "PDF" in r.parts and r.is_file() and \
+        if r.suffix.lower() == ".pdf" and almacen.IMPRIMIR in r.parts and r.is_file() and \
                 verificacion.archivo_valido(r, clave.texto):
             return r
     if encontrado is None:
         return None
-    if "PDF" in encontrado.parts:
+    if almacen.IMPRIMIR in encontrado.parts:
         return encontrado
     quien = contraparte or contraparte_de_archivo(seccion, encontrado)
     destino = almacen.ruta_pdf_agrupada(op.carpeta, seccion, clave, quien)
@@ -453,7 +461,7 @@ def existente_pdf(op: Opciones, regs: "Registros", seccion: str, clave: Clave, c
 
 
 def ruta_pdf_nueva(op: Opciones, seccion: str, clave: Clave, contraparte: str) -> Path:
-    if op.solo_pdf:
+    if op.solo_pdf or op.con_pdf:
         return almacen.ruta_pdf_agrupada(op.carpeta, seccion, clave, contraparte)
     return almacen.ruta_legible(op.carpeta, seccion, clave, contraparte, ".pdf")
 
@@ -678,7 +686,7 @@ def _captcha_rechazado(e: dict) -> bool:
 
 
 def consultar_recibidos_verificado(op: Opciones, mes: int, tipo: str, reintentos: int = 2,
-                                   espera_reintento_ms: int = 10_000) -> Tarea:
+                                   espera_reintento_ms: int = 10_000, espera_consulta_ms: int = 8_000) -> Tarea:
     """Consulta recibidos. Si el SRI rechaza el reCAPTCHA invisible («Captcha incorrecta»),
     reintenta y, si sigue, pide al usuario que pulse «Consultar» en la ventana del SRI."""
     sufijo = "tablaCompRecibidos"
@@ -690,6 +698,8 @@ def consultar_recibidos_verificado(op: Opciones, mes: int, tipo: str, reintentos
 
     def intentar() -> Tarea:
         for intento in range(reintentos + 1):
+            # consultar segundos después de que carga la página: al instante, el SRI suele rechazarla
+            yield Esperar(espera_consulta_ms)
             r = yield Js(portal.consultar_recibidos(op.anio, mes, tipo))
             if not r or not r.get("ok"):
                 e = (r or {}).get("e", "No se pudo consultar recibidos")
@@ -1202,7 +1212,7 @@ def descargar(op: Opciones, cred: Credenciales | None = None) -> Tarea:
             if op.reparados:
                 yield Aviso(f"Se encontraron {len(op.reparados)} archivo(s) dañados o cambiados; se apartaron "
                             "con la extensión .dañado y se volvieron a bajar del SRI.", "alerta")
-            if op.solo_pdf:
+            if op.solo_pdf or op.con_pdf:
                 for mes in meses:
                     ruta, docs, pags, excl, omitidos = almacen.consolidar_pdf(
                         op.carpeta, regs.de(op.anio, mes), op.anio, mes)

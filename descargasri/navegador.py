@@ -106,6 +106,11 @@ def preparar_perfil(perfil: Path) -> None:
     datos.setdefault("profile", {})["password_manager_enabled"] = False
     datos["profile"]["password_manager_leak_detection"] = False
     datos.setdefault("autofill", {})["profile_enabled"] = False
+    # sin restaurar pestañas viejas: la app trabajaría en una y el usuario vería otra
+    datos["profile"]["exit_type"] = "Normal"
+    datos["profile"]["exited_cleanly"] = True
+    datos.setdefault("session", {})["restore_on_startup"] = 5
+    shutil.rmtree(Path(perfil) / "Default" / "Sessions", ignore_errors=True)
     pref.parent.mkdir(parents=True, exist_ok=True)
     pref.write_text(json.dumps(datos), encoding="utf-8")
 
@@ -298,6 +303,15 @@ class Navegador:
             self._llamar_navegador("Browser.setWindowBounds", {"windowId": w, "bounds": {"windowState": estado}})
         except Exception:
             pass
+
+    def minimizado(self) -> bool:
+        """True si la ventana está minimizada (o no se puede saber)."""
+        try:
+            p = self._asegurar_pestana()
+            r = self._llamar_navegador("Browser.getWindowForTarget", {"targetId": p["id"]})
+            return r.get("bounds", {}).get("windowState") == "minimized"
+        except Exception:
+            return True
 
     def minimizar(self) -> None:
         self._ventana("minimized")

@@ -15,15 +15,14 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QFileDialog, 
                                QProgressBar, QPushButton, QScrollArea, QSpinBox, QTextEdit,
                                QToolButton, QVBoxLayout, QWidget)
 
-from .. import __version__, portal
+from .. import __version__, almacen, portal
 from ..motor import Motor
 from ..navegador import Navegador, NavegadorError, buscar_ejecutable
 from .. import credenciales
 from ..tareas import Credenciales, Opciones, descargar
 
 NOMBRE_APP = "Descargas Documentos Digitales SRI"
-MESES = ["Enero", "Febrero", "Marzo", "Abril", "Mayo", "Junio", "Julio", "Agosto", "Septiembre",
-         "Octubre", "Noviembre", "Diciembre"]
+MESES = almacen.MESES
 COLORES = {"info": "#333333", "ok": "#1b7a2e", "alerta": "#b26a00", "error": "#c62828"}
 
 # Tema de toda la app (también lo hereda la ventana de Configuración)
@@ -317,16 +316,15 @@ class Ventana(QMainWindow):
         fila_formato.addWidget(QLabel("¿Para qué lo vas a usar?"))
         self.cmb_formato = QComboBox()
         ayudas = {
-            "xml": "Baja los XML: sirven para el editor de ATS y el Excel sale con todos los valores "
-                   "(subtotales e IVA por tarifa, retenciones).",
-            "ambos": "Igual que la primera opción y además el PDF de cada comprobante, para verlo o enviarlo. "
-                     "Tarda más.",
-            "pdf": "Solo PDF, ordenados por grupo y unidos en un consolidado listo para imprimir. "
-                   "NO sirve para el ATS y el Excel sale sin el detalle de valores.",
+            "xml": "Baja los XML a la carpeta «CONTABILIDAD - ATS»: sirven para el editor de ATS y el Excel "
+                   "sale con todos los valores (subtotales e IVA por tarifa, retenciones).",
+            "pdf": "Baja los PDF a la carpeta «PDF - IMPRIMIR», ordenados por grupo y unidos en un consolidado "
+                   "listo para imprimir. NO sirve para el ATS y el Excel sale sin el detalle de valores.",
+            "ambos": "Las dos anteriores juntas: crea «CONTABILIDAD - ATS» y «PDF - IMPRIMIR». Tarda más.",
         }
-        self.cmb_formato.addItem("Contabilidad y ATS (XML) — recomendado", "xml")
-        self.cmb_formato.addItem("Contabilidad y ATS + PDF de cada comprobante", "ambos")
-        self.cmb_formato.addItem("Solo para imprimir (PDF)", "pdf")
+        self.cmb_formato.addItem("1. Contabilidad - ATS (Recomendado)", "xml")
+        self.cmb_formato.addItem("2. PDF (Solo para imprimir)", "pdf")
+        self.cmb_formato.addItem("3. Contabilidad - ATS + PDF (Completa)", "ambos")
         for i in range(self.cmb_formato.count()):
             self.cmb_formato.setItemData(i, ayudas[self.cmb_formato.itemData(i)], Qt.ToolTipRole)
         guardado = str(self.ajustes.value("formato", "") or ("ambos" if self.ajustes.value("pdf", "false") == "true"
@@ -398,7 +396,8 @@ class Ventana(QMainWindow):
 
         fila = QHBoxLayout()
         self.btn_ver = QPushButton("Ver navegador")
-        self.btn_ver.setToolTip("Muestra la ventana de Brave que usa la app")
+        self.btn_ver.setToolTip("Muestra u oculta (minimiza) la ventana del navegador que usa la app.\n"
+                                "Es distinta de tu navegador personal: no la cierres mientras descargas.")
         self.btn_ver.clicked.connect(self._ver_navegador)
         fila.addWidget(self.btn_ver)
         lay.addLayout(fila)
@@ -453,6 +452,7 @@ class Ventana(QMainWindow):
         self.motor.ocultar_navegador = modo != "visible"
         if modo == "minimizado":
             self.nav.minimizar()
+            self.btn_ver.setText("Ver navegador")
             self.raise_()
             self.activateWindow()
         return True
@@ -554,6 +554,11 @@ class Ventana(QMainWindow):
         self._cargar_empresas((usuario, ci))
 
     def _ver_navegador(self):
+        """Alterna: si la ventana del navegador está a la vista la minimiza; si no, la muestra."""
+        if self.nav.disponible() and not self.nav.minimizado():
+            self.nav.minimizar()
+            self.btn_ver.setText("Ver navegador")
+            return
         if not self.nav.disponible():
             exe = str(self.ajustes.value("navegador", "") or "") or None
             QApplication.setOverrideCursor(Qt.WaitCursor)
@@ -566,6 +571,7 @@ class Ventana(QMainWindow):
             QApplication.restoreOverrideCursor()
             self._abierto_por_app = True
         self.nav.mostrar()
+        self.btn_ver.setText("Ocultar navegador")
 
     def _cerrar_sesion(self):
         if self.motor.ocupado or not self.empresa:
@@ -721,6 +727,7 @@ class Ventana(QMainWindow):
     def _captcha(self, visible: bool):
         self.lbl_captcha.setVisible(visible)
         if visible:
+            self.btn_ver.setText("Ocultar navegador")  # el motor lo pone a la vista para que pulses ahí
             self.raise_()
             self.activateWindow()
 
